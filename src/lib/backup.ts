@@ -1,5 +1,5 @@
 import { db } from '../db/schema';
-import { recalcCascadeFrom } from './ledger';
+import { ensureOpeningBalanceSetting, recalcCascadeFrom } from './ledger';
 import type {
   Budget,
   CashInType,
@@ -7,6 +7,7 @@ import type {
   ExpenseHead,
   FinancialInstitution,
   LedgerDay,
+  LedgerSetting,
   Staff,
   StaffVehicle,
   Transaction,
@@ -21,6 +22,15 @@ import type {
 // between the two (see CHANGELOG for why: importing package.json here
 // was considered and deliberately deferred as a separate, bigger change).
 const APP_VERSION = '1.0.0';
+
+/**
+ * Oldest backup schema this app can still restore. Versions 14 and 15 differ
+ * only by purely additive tables/fields (version 15 adds the synced
+ * `ledgerSettings` table), so a version-14 file restores exactly. Anything
+ * older predates the UUID-key migration or other incompatible changes and is
+ * still rejected, as before.
+ */
+export const OLDEST_RESTORABLE_SCHEMA_VERSION = 14;
 
 export interface BackupPayload {
   schemaVersion: number;
@@ -41,6 +51,10 @@ export interface BackupPayload {
   // restores; restoreFromBackup() falls back to an empty array when the
   // key is absent, per the EXACT SCOPE requirement.
   staffVehicles: StaffVehicle[];
+  // Version 15: the synced starting balance. Optional so that every backup
+  // made before version 15 still validates and restores (it then falls back
+  // to the manually flagged first day, exactly as before).
+  ledgerSettings?: LedgerSetting[];
 }
 
 // Every table a backup file must contain to be considered structurally
@@ -85,6 +99,7 @@ export async function exportBackup(): Promise<BackupPayload> {
     financialInstitutions,
     budgets,
     staffVehicles,
+    ledgerSettings,
   ] = await Promise.all([
     db.transactions.toArray(),
     db.ledgerDays.toArray(),
@@ -96,6 +111,7 @@ export async function exportBackup(): Promise<BackupPayload> {
     db.financialInstitutions.toArray(),
     db.budgets.toArray(),
     db.staffVehicles.toArray(),
+    db.ledgerSettings.toArray(),
   ]);
 
   return {
@@ -112,6 +128,7 @@ export async function exportBackup(): Promise<BackupPayload> {
     financialInstitutions,
     budgets,
     staffVehicles,
+    ledgerSettings,
   };
 }
 
@@ -145,10 +162,10 @@ export function validateBackupPayload(data: unknown): BackupValidationResult {
   if (typeof obj.schemaVersion !== 'number') {
     return { valid: false, error: 'This file is missing a valid schemaVersion.' };
   }
-  if (obj.schemaVersion !== db.verno) {
+  if (obj.schemaVersion < OLDEST_RESTORABLE_SCHEMA_VERSION || obj.schemaVersion > db.verno) {
     return {
       valid: false,
-      error: `Unrecognized backup schema version ${obj.schemaVersion} (this app is on version ${db.verno}).`,
+      error: `Unrecognized backup schema version ${obj.schemaVersion} (this app reads versions ${OLDEST_RESTORABLE_SCHEMA_VERSION} to ${db.verno}).`,
     };
   }
 
@@ -224,6 +241,7 @@ export async function restoreFromBackup(fileContents: string): Promise<RestoreRe
       db.financialInstitutions,
       db.budgets,
       db.staffVehicles,
+      db.ledgerSettings,
     ],
     async () => {
       await Promise.all([
@@ -237,6 +255,7 @@ export async function restoreFromBackup(fileContents: string): Promise<RestoreRe
         db.financialInstitutions.clear(),
         db.budgets.clear(),
         db.staffVehicles.clear(),
+        db.ledgerSettings.clear(),
       ]);
 
       // Master/reference data, then transactions. No functional ordering
@@ -253,6 +272,16 @@ export async function restoreFromBackup(fileContents: string): Promise<RestoreRe
       // the EXACT SCOPE requirement — never throw over this alone.
       await db.staffVehicles.bulkPut(payload.staffVehicles ?? []);
       await db.transactions.bulkPut(payload.transactions);
+
+      // The synced starting balance, if the backup has one (version 15+).
+      // Its updatedAt is set to NOW so that the value you just restored is
+      // the one Cloud Sync spreads to your other devices, instead of being
+      // silently replaced by an older/newer copy still sitting in the cloud.
+      // A backup from before version 15 has none: the legacy manually
+      // flagged first day is used by the rebuild below, and the bridge at the
+      // end then publishes it.
+      const restoredSettings = (payload.ledgerSettings ?? []).map((row) => ({ ...row, updatedAt: Date.now() }));
+      if (restoredSettings.length > 0) await db.ledgerSettings.bulkPut(restoredSettings);
 
       // Rebuild every LedgerDay — see this function's doc comment above.
       //
@@ -306,6 +335,10 @@ export async function restoreFromBackup(fileContents: string): Promise<RestoreRe
         }
         await recalcCascadeFrom(originalManualDay.date);
       }
+
+      // Legacy backup (no synced starting balance): publish the restored
+      // first-day opening as the synced value (no-op if zero or if one exists).
+      await ensureOpeningBalanceSetting();
     },
   );
 

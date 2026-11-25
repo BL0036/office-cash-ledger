@@ -55,6 +55,20 @@ export interface Transaction {
   deletedAt: number | null; // epoch ms, soft delete marker
 }
 
+/**
+ * A synced, ledger-wide setting. Stored one row per setting key (the id).
+ * Currently only id 'opening-balance': the cash on hand BEFORE the first day
+ * of the ledger. Syncs like every other table (last write wins on updatedAt),
+ * so the starting balance is the same on every device. Daily closing balances
+ * stay derived from transactions on each device and are never synced.
+ */
+export interface LedgerSetting {
+  id: string;
+  /** For id 'opening-balance': the starting balance, in paisa. */
+  openingBalancePaisa: number;
+  updatedAt: number;
+}
+
 export interface LedgerDay {
   date: string; // 'YYYY-MM-DD', primary key -- unaffected by the Phase 10a UUID migration
   openingBalancePaisa: number;

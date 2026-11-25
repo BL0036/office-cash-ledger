@@ -7,6 +7,7 @@ import {
   type FinancialInstitution,
   type FlowClass,
   type LedgerDay,
+  type LedgerSetting,
   type Staff,
   type StaffVehicle,
   type SyncConfig,
@@ -85,6 +86,7 @@ export class CashLedgerDB extends Dexie {
   budgets!: Table<Budget, string>;
   // Phase 2: many-to-many staff<->vehicle join table — see types.ts.
   staffVehicles!: Table<StaffVehicle, string>;
+  ledgerSettings!: Table<LedgerSetting, string>;
   // Phase 10b: local-only, never synced to Firestore (see lib/sync.ts and
   // lib/syncConfig.ts) — a single row holding whether/which sync code this
   // device is configured with.
@@ -667,6 +669,16 @@ export class CashLedgerDB extends Dexie {
           })),
         );
       });
+
+    // Version 15: a small synced key/value table for ledger-wide settings.
+    // Its first (and so far only) row is the ledger's STARTING cash balance
+    // (id 'opening-balance'), which until now lived only inside the
+    // device-local ledgerDays rows and therefore never reached the other
+    // devices. Purely additive: one new, empty table - no existing store is
+    // renamed, re-indexed or rewritten, and no .upgrade() touches any record.
+    this.version(15).stores({
+      ledgerSettings: 'id, updatedAt',
+    });
   }
 }
 
@@ -748,6 +760,15 @@ const VEHICLE_SERVICE_EXPENSE_HEAD_NAME = 'Service';
  * first run only. Safe to call on every app start — it's a no-op once
  * seeded.
  */
+/**
+ * Stable id for a built-in row (used instead of a random UUID). Every device
+ * that seeds a fresh database then creates the SAME ids, so Cloud Sync merges
+ * the rows instead of showing every built-in category, head and source twice.
+ */
+export function builtinSlug(name: string): string {
+  return name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+}
+
 export async function seedReferenceData(): Promise<void> {
   const categoryCount = await db.categories.count();
   const cashInTypeCount = await db.cashInTypes.count();
@@ -755,21 +776,26 @@ export async function seedReferenceData(): Promise<void> {
   if (categoryCount === 0) {
     await db.transaction('rw', db.categories, db.expenseHeads, async () => {
       for (const [name, flowClass] of Object.entries(CASH_OUT_CATEGORY_SEED)) {
-        const categoryId = crypto.randomUUID();
-        await db.categories.add({
-          id: categoryId,
-          name,
-          direction: 'cash_out',
-          flowClass,
-          isCustom: false,
-          active: true,
-          updatedAt: Date.now(),
-        });
+        const categoryId = `builtin-category-${builtinSlug(name)}`;
+        // Fixed ids can already exist (never overwrite or crash on them).
+        if (!(await db.categories.get(categoryId))) {
+          await db.categories.add({
+            id: categoryId,
+            name,
+            direction: 'cash_out',
+            flowClass,
+            isCustom: false,
+            active: true,
+            updatedAt: Date.now(),
+          });
+        }
         const heads = EXPENSE_HEAD_SEED[name];
         if (heads) {
           for (const headName of heads) {
+            const headId = `builtin-head-${builtinSlug(name)}-${builtinSlug(headName)}`;
+            if (await db.expenseHeads.get(headId)) continue;
             await db.expenseHeads.add({
-              id: crypto.randomUUID(),
+              id: headId,
               categoryId,
               name: headName,
               isCustom: false,
@@ -786,8 +812,10 @@ export async function seedReferenceData(): Promise<void> {
     await db.transaction('rw', db.cashInTypes, async () => {
       for (const name of CASH_IN_TYPE_NAMES) {
         // All Phase 2 seeded cash-in types map to 'other_movement' per spec.
+        const typeId = `builtin-cashin-${builtinSlug(name)}`;
+        if (await db.cashInTypes.get(typeId)) continue;
         await db.cashInTypes.add({
-          id: crypto.randomUUID(),
+          id: typeId,
           name,
           flowClass: 'other_movement',
           isCustom: false,
@@ -882,9 +910,10 @@ async function ensureSalaryExpenseHead(): Promise<void> {
       .and((h) => h.name === SALARY_EXPENSE_HEAD_NAME)
       .first();
     if (existing) return;
+    if (await db.expenseHeads.get('builtin-head-staff-salary')) return;
 
     await db.expenseHeads.add({
-      id: crypto.randomUUID(),
+      id: 'builtin-head-staff-salary',
       categoryId: staffCategory.id,
       name: SALARY_EXPENSE_HEAD_NAME,
       isCustom: false,
@@ -913,9 +942,10 @@ async function ensureAdvanceExpenseHead(): Promise<void> {
       .and((h) => h.name === ADVANCE_EXPENSE_HEAD_NAME)
       .first();
     if (existing) return;
+    if (await db.expenseHeads.get('builtin-head-staff-advance')) return;
 
     await db.expenseHeads.add({
-      id: crypto.randomUUID(),
+      id: 'builtin-head-staff-advance',
       categoryId: staffCategory.id,
       name: ADVANCE_EXPENSE_HEAD_NAME,
       isCustom: false,
@@ -944,9 +974,10 @@ async function ensureDepositExpenseHead(): Promise<void> {
       .and((h) => h.name === DEPOSIT_EXPENSE_HEAD_NAME)
       .first();
     if (existing) return;
+    if (await db.expenseHeads.get('builtin-head-savings-financial-deposit')) return;
 
     await db.expenseHeads.add({
-      id: crypto.randomUUID(),
+      id: 'builtin-head-savings-financial-deposit',
       categoryId: savingsCategory.id,
       name: DEPOSIT_EXPENSE_HEAD_NAME,
       isCustom: false,
@@ -976,9 +1007,10 @@ async function ensureVehicleServiceExpenseHead(): Promise<void> {
       .and((h) => h.name === VEHICLE_SERVICE_EXPENSE_HEAD_NAME)
       .first();
     if (existing) return;
+    if (await db.expenseHeads.get('builtin-head-vehicle-maintenance-service')) return;
 
     await db.expenseHeads.add({
-      id: crypto.randomUUID(),
+      id: 'builtin-head-vehicle-maintenance-service',
       categoryId: vehicleMaintenanceCategory.id,
       name: VEHICLE_SERVICE_EXPENSE_HEAD_NAME,
       isCustom: false,
@@ -1003,9 +1035,10 @@ async function ensureFinancialWithdrawalCashInType(): Promise<void> {
       .filter((t) => t.name === FINANCIAL_WITHDRAWAL_CASH_IN_TYPE_NAME)
       .first();
     if (existing) return;
+    if (await db.cashInTypes.get('builtin-cashin-financial-withdrawal')) return;
 
     await db.cashInTypes.add({
-      id: crypto.randomUUID(),
+      id: 'builtin-cashin-financial-withdrawal',
       name: FINANCIAL_WITHDRAWAL_CASH_IN_TYPE_NAME,
       flowClass: 'savings_financial',
       isCustom: false,

@@ -1,4 +1,5 @@
 import { db } from '../db/schema';
+import { expandExpenseHeadIds } from './aliases';
 import type { Direction, Transaction } from '../types';
 import { toISODate } from './dates';
 import { adIsoToBS, bsMonthRangeIso, bsYearStartIso, lastNBsMonths, previousBsMonth } from './bsCalendar';
@@ -73,6 +74,8 @@ export async function aggregateTransactions({
   }
 
   const rows = await collection.toArray();
+  // A head filter also matches same-named copies of that head (see lib/aliases.ts).
+  const headIdSet = expenseHeadId != null ? new Set(await expandExpenseHeadIds([expenseHeadId])) : null;
   const relevantDirection = direction ?? (groupBy === 'cashInType' ? 'cash_in' : 'cash_out');
   // groupBy: 'flowClass' (Phase 7) groups by the string FlowClass field
   // directly, rather than a numeric foreign-key id like every other
@@ -98,7 +101,7 @@ export async function aggregateTransactions({
   for (const t of rows) {
     if (t.deletedAt) continue;
     if (t.direction !== relevantDirection) continue;
-    if (expenseHeadId != null && t.expenseHeadId !== expenseHeadId) continue;
+    if (headIdSet != null && (t.expenseHeadId == null || !headIdSet.has(t.expenseHeadId))) continue;
 
     const groupId = idField == null ? t.flowClass : (t[idField] as string | null);
     const existing = totals.get(groupId) ?? { totalPaisa: 0, transactionCount: 0 };

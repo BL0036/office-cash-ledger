@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { findPetrolHead, shouldPreselectPetrol } from '../lib/petrol';
 import { X } from 'lucide-react';
 import { type Direction, type Transaction } from '../types';
 import { addTransaction, editTransaction, type NewTransactionInput } from '../lib/ledger';
@@ -47,6 +48,9 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
   const [notes, setNotes] = useState(editing?.notes ?? '');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  // True once the owner has chosen an Expense Head themselves (even "None"),
+  // so the automatic Petrol pre-selection below never overrides them.
+  const [headTouched, setHeadTouched] = useState(false);
   // A ref (not just the `saving` state) so two Enter presses in the same instant
   // can never both get past the guard and save the entry twice.
   const savingLockRef = useRef(false);
@@ -87,6 +91,28 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
       setCashInTypeId(cashInTypes[0].id!);
     }
   }, [editing, isCashIn, categories, cashInTypes, categoryId, cashInTypeId]);
+
+  // Petrol with a bike: the monthly petrol-per-bike report only counts entries
+  // whose Expense Head is Petrol, and this field defaults to "None". So when a
+  // bike is attached to a Travel & Fuel cash-out and no head was chosen,
+  // pre-select Petrol (visible, and the owner can change it).
+  const petrolHeadId = expenseHeads ? findPetrolHead(expenseHeads)?.id ?? null : null;
+  useEffect(() => {
+    if (editing) return;
+    const categoryName = categories?.find((c) => c.id === categoryId)?.name;
+    if (
+      shouldPreselectPetrol({
+        direction: isCashIn ? 'cash_in' : 'cash_out',
+        vehicleId,
+        expenseHeadId,
+        headTouchedByUser: headTouched,
+        categoryName,
+        petrolHeadId,
+      })
+    ) {
+      setExpenseHeadId(petrolHeadId);
+    }
+  }, [editing, isCashIn, vehicleId, expenseHeadId, headTouched, categories, categoryId, petrolHeadId]);
 
   // Reset expense head when category changes away from what it belonged to.
   useEffect(() => {
@@ -254,7 +280,10 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
                 <label className="field-label">{tr('वर्ग', 'Category')}</label>
                 <select
                   value={categoryId ?? ''}
-                  onChange={(e) => setCategoryId(e.target.value)}
+                  onChange={(e) => {
+                    setCategoryId(e.target.value);
+                    setHeadTouched(false);
+                  }}
                   className="field"
                 >
                   {(categories ?? []).map((c) => (
@@ -272,9 +301,10 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
                   </label>
                   <select
                     value={expenseHeadId ?? ''}
-                    onChange={(e) =>
-                      setExpenseHeadId(e.target.value === '' ? null : e.target.value)
-                    }
+                    onChange={(e) => {
+                      setHeadTouched(true);
+                      setExpenseHeadId(e.target.value === '' ? null : e.target.value);
+                    }}
                     className="field"
                   >
                     <option value="">{tr('कुनै पनि होइन', 'None')}</option>
@@ -284,6 +314,14 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
                       </option>
                     ))}
                   </select>
+                  {!editing && !headTouched && vehicleId && petrolHeadId && expenseHeadId === petrolHeadId && (
+                    <p className="mt-1 text-xs text-ink-500">
+                      {tr(
+                        'बाइक जोडिएकाले "Petrol" छानिएको छ ताकि मासिक पेट्रोल तालिकामा देखियोस्। पेट्रोल होइन भने बदल्नुहोस्।',
+                        'Petrol was selected because a bike is attached, so it shows in the monthly petrol table. Change it if this is not petrol.',
+                      )}
+                    </p>
+                  )}
                 </div>
               )}
 

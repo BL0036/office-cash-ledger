@@ -546,7 +546,7 @@ async function main() {
   assertEqual(
     'The exported backup has EXACTLY the pre-existing top-level keys (nothing lock-related was added)',
     Object.keys(backup).sort(),
-    ['appVersion', 'budgets', 'cashInTypes', 'categories', 'exportedAt', 'expenseHeads', 'financialInstitutions', 'ledgerDays', 'schemaVersion', 'staff', 'staffVehicles', 'transactions', 'vehicles'].sort(),
+    ['appVersion', 'budgets', 'cashInTypes', 'categories', 'exportedAt', 'expenseHeads', 'financialInstitutions', 'ledgerDays', 'ledgerSettings', 'schemaVersion', 'staff', 'staffVehicles', 'transactions', 'vehicles'].sort(),
   );
   assertTrue('The exported backup JSON contains no trace of the PIN', !backupJson.includes('backup-check-pin'));
   assertTrue('...nor the recovery code', !backupJson.includes(RC5) && !backupJson.includes(RC5.replace(/-/g, '')));

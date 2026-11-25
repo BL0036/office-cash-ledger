@@ -10,7 +10,7 @@
 // version published to GitHub is picked up on the next normal open. Built
 // files have new names on every build, so old and new never get mixed.
 
-const CACHE = 'ocl-v1';
+const CACHE = 'ocl-v2'; // v2: navigation now bypasses the browser's HTTP cache; old caches are dropped on activate
 const MAX_ENTRIES = 80;
 const NAV_TIMEOUT_MS = 4000;
 const ROOT = new URL('./', self.location).href; // the app's own address
@@ -47,8 +47,13 @@ async function put(cache, key, response) {
 async function handleNavigation(request) {
   const cache = await caches.open(CACHE);
   try {
+    // cache: 'no-cache' makes the browser re-check with the server instead of
+    // reusing its own HTTP-cached copy of the start page. Without it, a host
+    // that allows caching (GitHub Pages allows 10 minutes) could keep serving
+    // the OLD start page after an update, pointing at files the new version no
+    // longer has. The check is a cheap conditional request.
     const response = await Promise.race([
-      fetch(request),
+      fetch(request, { cache: 'no-cache' }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), NAV_TIMEOUT_MS)),
     ]);
     if (response && response.ok) put(cache, ROOT, response.clone());

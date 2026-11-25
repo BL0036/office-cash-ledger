@@ -32,6 +32,9 @@ async function ensureLedgerDay(date: string): Promise<LedgerDay> {
   return day;
 }
 
+/** Id of the single synced row that holds the ledger's starting balance. */
+export const OPENING_BALANCE_SETTING_ID = 'opening-balance';
+
 async function computeDayTotals(date: string): Promise<{ cashIn: number; cashOut: number }> {
   const rows = await db.transactions.where('date').equals(date).toArray();
   let cashIn = 0;
@@ -63,6 +66,12 @@ async function computeDayTotals(date: string): Promise<{ cashIn: number; cashOut
 export async function recalcCascadeFrom(date: string): Promise<void> {
   await ensureLedgerDay(date);
 
+  // The starting balance of the whole ledger is the synced 'opening-balance'
+  // setting. Only when none exists yet (a ledger from before it was
+  // introduced, or an old backup) does the legacy rule apply: the manually
+  // flagged first day's own opening.
+  const openingSetting = await db.ledgerSettings.get(OPENING_BALANCE_SETTING_ID);
+
   const allDays = await db.ledgerDays.orderBy('date').toArray();
   const startIndex = allDays.findIndex((d) => d.date === date);
   if (startIndex === -1) {
@@ -74,9 +83,11 @@ export async function recalcCascadeFrom(date: string): Promise<void> {
     const day = allDays[i];
     const opening =
       i === 0
-        ? day.isManualOpening
-          ? day.openingBalancePaisa
-          : 0
+        ? openingSetting
+          ? openingSetting.openingBalancePaisa
+          : day.isManualOpening
+            ? day.openingBalancePaisa
+            : 0
         : allDays[i - 1].closingBalancePaisa;
 
     const { cashIn, cashOut } = await computeDayTotals(day.date);
@@ -129,6 +140,7 @@ export async function addTransaction(input: NewTransactionInput): Promise<string
     'rw',
     db.transactions,
     db.ledgerDays,
+    db.ledgerSettings,
     db.categories,
     db.cashInTypes,
     async () => {
@@ -173,6 +185,7 @@ export async function editTransaction(
     'rw',
     db.transactions,
     db.ledgerDays,
+    db.ledgerSettings,
     db.categories,
     db.cashInTypes,
     async () => {
@@ -210,7 +223,7 @@ export async function editTransaction(
 }
 
 export async function softDeleteTransaction(id: string): Promise<void> {
-  await db.transaction('rw', db.transactions, db.ledgerDays, async () => {
+  await db.transaction('rw', db.transactions, db.ledgerDays, db.ledgerSettings, async () => {
     const existing = await db.transactions.get(id);
     if (!existing) throw new Error(`Transaction ${id} not found`);
     await db.transactions.update(id, { deletedAt: Date.now(), updatedAt: Date.now() });
@@ -242,7 +255,7 @@ export async function getEarliestLedgerDate(): Promise<string | null> {
  * already being ignored by the cascade, so no effective balance is lost.
  */
 export async function setManualOpeningBalance(date: string, openingPaisa: number): Promise<void> {
-  await db.transaction('rw', db.transactions, db.ledgerDays, async () => {
+  await db.transaction('rw', db.transactions, db.ledgerDays, db.ledgerSettings, async () => {
     const day = await db.ledgerDays.get(date);
     if (!day) throw new Error(`LedgerDay for ${date} not found`);
     const earliest = await db.ledgerDays.orderBy('date').first();
@@ -260,18 +273,49 @@ export async function setManualOpeningBalance(date: string, openingPaisa: number
     } else {
       await db.ledgerDays.put({ ...day, openingBalancePaisa: openingPaisa });
     }
+    // The synced source of truth for the starting balance (last write wins by
+    // updatedAt across devices, like every other synced table).
+    await db.ledgerSettings.put({
+      id: OPENING_BALANCE_SETTING_ID,
+      openingBalancePaisa: openingPaisa,
+      updatedAt: Date.now(),
+    });
     await recalcCascadeFrom(date);
   });
 }
 
 /** Load (creating if necessary) the LedgerDay for `date`. */
 export async function getOrCreateLedgerDay(date: string): Promise<LedgerDay> {
-  return db.transaction('rw', db.transactions, db.ledgerDays, async () => {
+  return db.transaction('rw', db.transactions, db.ledgerDays, db.ledgerSettings, async () => {
     const existing = await db.ledgerDays.get(date);
     if (existing) return existing;
     await recalcCascadeFrom(date);
     const created = await db.ledgerDays.get(date);
     if (!created) throw new Error(`Failed to create LedgerDay for ${date}`);
     return created;
+  });
+}
+
+/**
+ * One-time bridge for ledgers created before the starting balance was synced.
+ * If there is no synced 'opening-balance' row yet and the first day currently
+ * starts from a NON-ZERO balance (so someone really did set it on this device),
+ * publish that value as the synced row. A zero (or absent) starting balance
+ * creates nothing, so a fresh device can never overwrite another device's real
+ * value with 0. Safe to call on every start and before every sync.
+ */
+export async function ensureOpeningBalanceSetting(updatedAt: number = Date.now()): Promise<void> {
+  await db.transaction('rw', db.ledgerDays, db.ledgerSettings, async () => {
+    if (await db.ledgerSettings.get(OPENING_BALANCE_SETTING_ID)) return;
+    const first = await db.ledgerDays.orderBy('date').first();
+    if (!first || first.openingBalancePaisa === 0) return;
+    // `updatedAt` is passed in by syncNow as its own cutoff time so the row is
+    // inside the window of the very sync that publishes it (a row stamped a
+    // moment AFTER the cutoff would wait for the next sync).
+    await db.ledgerSettings.put({
+      id: OPENING_BALANCE_SETTING_ID,
+      openingBalancePaisa: first.openingBalancePaisa,
+      updatedAt,
+    });
   });
 }

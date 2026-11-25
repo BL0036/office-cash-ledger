@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   query,
   where,
@@ -8,7 +9,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import { db } from '../db/schema';
-import { recalcCascadeFrom } from './ledger';
+import { ensureOpeningBalanceSetting, OPENING_BALANCE_SETTING_ID, recalcCascadeFrom } from './ledger';
 import { ensureSignedIn, getSyncFirestore } from './firebaseClient';
 import { getSyncConfig, updateLastSyncedAt } from './syncConfig';
 
@@ -29,6 +30,7 @@ export const SYNC_TABLES = [
   'financialInstitutions',
   'budgets',
   'staffVehicles',
+  'ledgerSettings', // the synced starting (opening) balance - see LedgerSetting in types.ts
 ] as const;
 
 export type SyncTableName = (typeof SYNC_TABLES)[number];
@@ -47,7 +49,64 @@ export interface SyncSummary {
   pulledCounts: Record<SyncTableName, number>;
   /** Rows pulled from Firestore that overwrote a local row (last-write-wins actually fired), vs. ones that were simply new locally. Informational only. */
   overwrittenCounts: Record<SyncTableName, number>;
+  /**
+   * Rows that were NOT uploaded because a single record was too large for
+   * Firestore (about 1 MB each; a Base64 photo in a staff record is the usual
+   * cause). Such a row used to make the whole upload fail, which also stopped
+   * this device from downloading anything. Now it is skipped, listed here, and
+   * everything else syncs. It stays on this device and is retried the next
+   * time that record is edited.
+   */
+  skipped: SkippedRow[];
   syncedAt: number;
+}
+
+export interface SkippedRow {
+  table: SyncTableName;
+  id: string;
+  approxBytes: number;
+}
+
+/**
+ * How far BEFORE this device's last sync the download still looks.
+ *
+ * A row carries the time it was EDITED (updatedAt), not the time it reached
+ * the cloud. If another device was offline when it edited a row and uploads it
+ * later, that row can be older than this device's last sync - and the old
+ * "only rows newer than my last sync" query skipped it FOREVER (found by the
+ * two-device offline test: an opening balance changed offline on the mobile
+ * never reached the PC). Looking back this far catches late uploads. Re-reading
+ * a row this device already has is harmless: last-write-wins ignores it unless
+ * it is strictly newer. A device that stays offline longer than this should
+ * leave and rejoin the group once (that always does a full download).
+ */
+export const PULL_OVERLAP_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+
+/** The `updatedAt` lower bound of the download query, or null for "everything". */
+export function pullFloor(sinceMs: number | null): number | null {
+  return sinceMs == null ? null : sinceMs - PULL_OVERLAP_MS;
+}
+
+/** Firestore rejects a document over 1 MiB (1,048,576 bytes); stay safely under it. */
+const MAX_ROW_BYTES = 900_000;
+
+function approxRowBytes(row: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(row)).length;
+}
+
+/** Split rows into those safe to upload and those too large for Firestore. Pure; exported for tests. */
+export function partitionOversizedRows<T extends { id: string }>(
+  table: SyncTableName,
+  rows: T[],
+): { ok: T[]; skipped: SkippedRow[] } {
+  const ok: T[] = [];
+  const skipped: SkippedRow[] = [];
+  for (const row of rows) {
+    const bytes = approxRowBytes(row);
+    if (bytes > MAX_ROW_BYTES) skipped.push({ table, id: row.id, approxBytes: bytes });
+    else ok.push(row);
+  }
+  return { ok, skipped };
 }
 
 function emptyCounts(): Record<SyncTableName, number> {
@@ -85,12 +144,19 @@ async function pushTable(
   table: SyncTableName,
   sinceMs: number | null,
   cutoff: number,
+  skipped: SkippedRow[],
 ): Promise<number> {
   const dexieTable = db.table<SyncableRow, string>(table);
-  const rows: SyncableRow[] =
+  const allRows: SyncableRow[] =
     sinceMs == null
       ? await dexieTable.where('updatedAt').belowOrEqual(cutoff).toArray()
       : await dexieTable.where('updatedAt').between(sinceMs, cutoff, false, true).toArray();
+
+  // One oversized record must not abort the whole upload (and with it the
+  // download that follows) - skip it, report it, sync everything else.
+  const partitioned = partitionOversizedRows(table, allRows);
+  const rows = partitioned.ok;
+  skipped.push(...partitioned.skipped);
 
   for (const rowsChunk of chunk(rows, BATCH_SIZE)) {
     const batch = writeBatch(firestore);
@@ -103,7 +169,7 @@ async function pushTable(
   return rows.length;
 }
 
-interface PulledTable {
+export interface PulledTable {
   table: SyncTableName;
   /** Remote rows to insert (no local row with that id existed) or overwrite (remote.updatedAt > local.updatedAt) — everything else is left alone. */
   toApply: SyncableRow[];
@@ -136,18 +202,39 @@ async function pullTable(
   cutoff: number,
 ): Promise<PulledTable> {
   const colRef = collection(firestore, 'syncGroups', syncCode, table);
+  const floor = pullFloor(sinceMs);
   const q =
-    sinceMs == null
+    floor == null
       ? query(colRef, where('updatedAt', '<=', cutoff))
-      : query(colRef, where('updatedAt', '>', sinceMs), where('updatedAt', '<=', cutoff));
+      : query(colRef, where('updatedAt', '>', floor), where('updatedAt', '<=', cutoff));
   const snapshot = await getDocs(q);
 
+  const remoteRows = snapshot.docs.map((d) => d.data() as SyncableRow);
+  const decided = await decideRowsToApply(table, remoteRows);
+  // Report the same number as before for ordinary syncs: rows from the normal
+  // window, plus any older ones that really changed this device (late uploads).
+  // Older rows that were only re-read and ignored are not counted.
+  const applied = new Set(decided.toApply.map((r) => r.id));
+  const totalFetched = remoteRows.filter(
+    (r) => sinceMs == null || r.updatedAt > sinceMs || applied.has(r.id),
+  ).length;
+  return { table, toApply: decided.toApply, overwrittenCount: decided.overwrittenCount, totalFetched };
+}
+
+/**
+ * The last-write-wins decision, split out of pullTable so it can be tested
+ * without Firestore: a remote row is applied if no local row has that id, or
+ * if it is strictly newer (updatedAt) than the local one. A local row that is
+ * newer or equal is left alone - the push half of the same sync sends it.
+ */
+export async function decideRowsToApply(
+  table: SyncTableName,
+  remoteRows: SyncableRow[],
+): Promise<{ toApply: SyncableRow[]; overwrittenCount: number }> {
   const dexieTable = db.table<SyncableRow, string>(table);
   const toApply: SyncableRow[] = [];
   let overwrittenCount = 0;
-
-  for (const docSnap of snapshot.docs) {
-    const remote = docSnap.data() as SyncableRow;
+  for (const remote of remoteRows) {
     const local = await dexieTable.get(remote.id);
     if (!local) {
       toApply.push(remote);
@@ -155,10 +242,8 @@ async function pullTable(
       toApply.push(remote);
       overwrittenCount++;
     }
-    // else: local is newer or equal — leave it; pushTable() will push it.
   }
-
-  return { table, toApply, overwrittenCount, totalFetched: snapshot.size };
+  return { toApply, overwrittenCount };
 }
 
 /**
@@ -287,6 +372,24 @@ export async function syncNow(): Promise<SyncSummary> {
   const pushedCounts = emptyCounts();
   const pulledCounts = emptyCounts();
   const overwrittenCounts = emptyCounts();
+  const skipped: SkippedRow[] = [];
+
+  // A device that still holds a starting balance only in its local day rows
+  // (set before this version) publishes it now, once, so it can reach the
+  // other devices - but ONLY if the cloud has no starting balance yet. If one
+  // device already published its value, a later device adopts that value
+  // during the pull below instead of overwriting it with its own (the first
+  // publisher wins). A zero starting balance is never published at all.
+  const cloudHasOpeningBalance = await withTimeout(
+    (async () => {
+      await ensureSignedIn();
+      const snap = await getDoc(doc(firestore, 'syncGroups', config.syncCode, 'ledgerSettings', OPENING_BALANCE_SETTING_ID));
+      return snap.exists();
+    })(),
+    NETWORK_PHASE_TIMEOUT_MS,
+    TIMEOUT_ERROR_MESSAGE,
+  );
+  if (!cloudHasOpeningBalance) await ensureOpeningBalanceSetting(cutoff);
 
   // --- Network phase: sign in, push, then pull-and-decide. No local
   // writes happen anywhere in here — see the ATOMICITY note on this
@@ -297,7 +400,7 @@ export async function syncNow(): Promise<SyncSummary> {
     (async () => {
       await ensureSignedIn();
       for (const table of SYNC_TABLES) {
-        pushedCounts[table] = await pushTable(firestore, config.syncCode, table, sinceMs, cutoff);
+        pushedCounts[table] = await pushTable(firestore, config.syncCode, table, sinceMs, cutoff, skipped);
       }
       const pulled: PulledTable[] = [];
       for (const table of SYNC_TABLES) {
@@ -314,6 +417,18 @@ export async function syncNow(): Promise<SyncSummary> {
 
   // --- Local phase: apply everything in one atomic Dexie transaction. ---
   const syncedAt = cutoff;
+  await applyPulledTables(pulledByTable, syncedAt);
+
+  return { pushedCounts, pulledCounts, overwrittenCounts, skipped, syncedAt };
+}
+
+/**
+ * The local half of a sync: write every pulled row and rebuild the affected
+ * ledger days, all in ONE atomic Dexie transaction (all-or-nothing), then
+ * record lastSyncedAt. Split out of syncNow unchanged so it can be tested
+ * without Firestore.
+ */
+export async function applyPulledTables(pulledByTable: PulledTable[], syncedAt: number): Promise<void> {
   await db.transaction(
     'rw',
     [
@@ -327,6 +442,7 @@ export async function syncNow(): Promise<SyncSummary> {
       db.financialInstitutions,
       db.budgets,
       db.staffVehicles,
+      db.ledgerSettings,
       db.syncConfig,
     ],
     async () => {
@@ -349,6 +465,16 @@ export async function syncNow(): Promise<SyncSummary> {
         await dexieTable.bulkPut(pulled.toApply);
       }
 
+      // A new starting balance arrived from another device: every day's
+      // opening/closing depends on it, so rebuild the whole chain from the
+      // first day. (Only the settings row is applied above; closing balances
+      // are never synced, always recalculated here from transactions.)
+      const pulledSettings = pulledByTable.find((p) => p.table === 'ledgerSettings');
+      if (pulledSettings && pulledSettings.toApply.length > 0) {
+        const firstDay = await db.ledgerDays.orderBy('date').first();
+        if (firstDay) await recalcCascadeFrom(firstDay.date);
+      }
+
       const affectedDates = pulledTransactions
         ? collectAffectedDates(pulledTransactions.toApply, priorLocalTransactions)
         : [];
@@ -364,8 +490,6 @@ export async function syncNow(): Promise<SyncSummary> {
       }
     },
   );
-
-  return { pushedCounts, pulledCounts, overwrittenCounts, syncedAt };
 }
 
 // Reads syncConfig from WITHIN the active db.transaction() above — going

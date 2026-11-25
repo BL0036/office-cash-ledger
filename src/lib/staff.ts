@@ -1,4 +1,5 @@
 import { db } from '../db/schema';
+import { expandExpenseHeadIds } from './aliases';
 import type { Category, ExpenseHead } from '../types';
 import { aggregateTransactions } from './aggregation';
 import { assignVehicleToStaff, getVehiclesForStaff } from './staffVehicles';
@@ -271,10 +272,11 @@ export async function getOutstandingAdvance(staffId: string): Promise<Outstandin
 
   let advancesRecoveredPaisa = 0;
   if (salaryRefs) {
+    const salaryHeadIds = new Set(await expandExpenseHeadIds([salaryRefs.salaryExpenseHead.id!]));
     const salaryTxns = await db.transactions
       .where('staffId')
       .equals(staffId)
-      .filter((t) => !t.deletedAt && t.expenseHeadId === salaryRefs.salaryExpenseHead.id)
+      .filter((t) => !t.deletedAt && t.expenseHeadId != null && salaryHeadIds.has(t.expenseHeadId))
       .toArray();
     advancesRecoveredPaisa = salaryTxns.reduce(
       (sum, t) => sum + (t.linkedAdvanceRecoveryPaisa ?? 0),

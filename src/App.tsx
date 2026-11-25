@@ -37,6 +37,7 @@ import { useEscapeToClose } from './hooks/useEscapeToClose';
 import { LanguageProvider, useLanguage } from './lib/i18n';
 import { AppLockGate } from './components/AppLockGate';
 import { DriveBackupDueBanner } from './components/DriveBackupDueBanner';
+import { UpdateReadyBanner } from './components/UpdateReadyBanner';
 import { useAppLockState } from './hooks/useAppLock';
 import { lockNow } from './lib/appLock';
 import {
@@ -455,6 +456,7 @@ function AppShell() {
 
       <main className="flex-1 min-w-0">
         <DriveBackupDueBanner />
+        <UpdateReadyBanner />
         {!ready ? (
           <div className="flex items-center justify-center gap-2 p-8 text-sm text-ink-400">
             <span className="spinner" aria-hidden="true" />
@@ -467,7 +469,7 @@ function AppShell() {
         ) : tab === 'search' ? (
           <SearchView />
         ) : tab === 'diaries' ? (
-          <DiariesView />
+          <DiariesView onOpenSettings={() => setTab('settings')} />
         ) : tab === 'staff' ? (
           <StaffView onNavigateToVehicle={navigateToVehicle} />
         ) : tab === 'vehicles' ? (

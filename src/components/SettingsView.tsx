@@ -30,6 +30,8 @@ import { downloadBlob, downloadTextFile } from '../lib/download';
 import * as XLSX from 'xlsx';
 import { clearSyncConfig, configureSyncCode, generateSyncCode, getSyncConfig } from '../lib/syncConfig';
 import { syncNow, type SyncSummary } from '../lib/sync';
+import { DataChecksSection } from './DataChecksSection';
+import { FastEntryStyleSection } from './FastEntryStyleSection';
 import type { SyncConfig } from '../types';
 import { useLanguage } from '../lib/i18n';
 import { getAiFallbackSettings, setAiFallbackSettings } from '../lib/aiSettingsStore';
@@ -826,6 +828,29 @@ function CloudSyncSection() {
                   `Pushed ${Object.values(lastSummary.pushedCounts).reduce((a, b) => a + b, 0)} and pulled ${Object.values(lastSummary.pulledCounts).reduce((a, b) => a + b, 0)} changed row(s).`,
                 )}
               </p>
+              {lastSummary.skipped.length > 0 && (
+                <div className="mt-2 rounded-md border border-amber-100 bg-amber-50 p-2">
+                  <p className="text-xs font-medium text-ink-900">
+                    {tr(
+                      `${lastSummary.skipped.length} रेकर्ड धेरै ठूलो भएकाले अपलोड भएन (बाँकी सबै सिंक भयो):`,
+                      `${lastSummary.skipped.length} record(s) were too large to upload (everything else synced):`,
+                    )}
+                  </p>
+                  <ul className="text-xs text-ink-500 list-disc pl-5">
+                    {lastSummary.skipped.slice(0, 5).map((s) => (
+                      <li key={`${s.table}-${s.id}`}>
+                        {s.table} · {Math.round(s.approxBytes / 1024)} KB
+                      </li>
+                    ))}
+                  </ul>
+                  <p className="text-xs text-ink-500 mt-1">
+                    {tr(
+                      'सामान्यतया स्टाफ प्रोफाइलको ठूलो फोटो हो। फोटो हटाउनुहोस् वा सानो फोटो राख्नुहोस्।',
+                      'This is usually a large staff profile photo. Remove it or use a smaller picture, then sync again.',
+                    )}
+                  </p>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1542,10 +1567,12 @@ export function SettingsView() {
       <ExpenseHeadsSection heads={heads} categories={categories} />
       <CashInTypesSection types={cashInTypes} />
       <BudgetsSection heads={heads} budgets={budgets} />
+      <FastEntryStyleSection />
       <CloudSyncSection />
       <AiFallbackSection />
       <AppLockSection />
       <GoogleDriveBackupSection />
+      <DataChecksSection />
       <BackupExportSection />
     </div>
   );

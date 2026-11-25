@@ -448,7 +448,11 @@ async function main() {
   assertEqual('No additional network calls were made by any of the rapid follow-up ticks', autoBackupNetworkCallCount, callsAfterFirstTick);
 
   // Advance past the minimum interval - the next tick should attempt again.
-  const tickAfterInterval = await autoBackupTick(baseTime + MIN_AUTO_BACKUP_INTERVAL_MS + 1);
+  // The first tick records its own FINISH time as lastBackupAt (real clock, a few
+  // ms after baseTime on a slow machine), so "+ 1 ms" past the interval was not
+  // reliably past it - the test passed or failed depending on machine speed.
+  // A 5-second margin is deterministic and still proves the rule.
+  const tickAfterInterval = await autoBackupTick(baseTime + MIN_AUTO_BACKUP_INTERVAL_MS + 5_000);
   assertTrue('A tick AFTER the minimum interval has elapsed attempts again', tickAfterInterval.ok);
   assertTrue('...and this one DOES make a new network call', autoBackupNetworkCallCount > callsAfterFirstTick);
 

@@ -1,4 +1,5 @@
 import { useLiveQuery } from 'dexie-react-hooks';
+import { expandExpenseHeadIds } from '../lib/aliases';
 import { db } from '../db/schema';
 import { getStaffForVehicle, getVehiclesForStaff } from '../lib/staffVehicles';
 import type {
@@ -147,16 +148,16 @@ export function useActiveExpenseHeadsByCategory():
 
 /** Non-deleted transactions for one expense head, newest first. */
 export function useExpenseHeadTransactions(expenseHeadId: string): Transaction[] | undefined {
-  return useLiveQuery(
-    () =>
-      db.transactions
-        .where('expenseHeadId')
-        .equals(expenseHeadId)
-        .filter((t) => !t.deletedAt)
-        .reverse()
-        .sortBy('date'),
-    [expenseHeadId],
-  );
+  return useLiveQuery(async () => {
+    // Includes entries filed under same-named copies of this head (see lib/aliases.ts).
+    const ids = await expandExpenseHeadIds([expenseHeadId]);
+    return db.transactions
+      .where('expenseHeadId')
+      .anyOf(ids)
+      .filter((t) => !t.deletedAt)
+      .reverse()
+      .sortBy('date');
+  }, [expenseHeadId]);
 }
 
 // --- Phase 3: Staff & Salary ---
@@ -179,12 +180,13 @@ export function useStaffSalaryTransactions(
   staffId: string,
   salaryExpenseHeadId: string | undefined,
 ): Transaction[] | undefined {
-  return useLiveQuery(() => {
-    if (salaryExpenseHeadId == null) return Promise.resolve<Transaction[]>([]);
+  return useLiveQuery(async () => {
+    if (salaryExpenseHeadId == null) return [] as Transaction[];
+    const headIds = new Set(await expandExpenseHeadIds([salaryExpenseHeadId]));
     return db.transactions
       .where('staffId')
       .equals(staffId)
-      .filter((t) => !t.deletedAt && t.expenseHeadId === salaryExpenseHeadId)
+      .filter((t) => !t.deletedAt && t.expenseHeadId != null && headIds.has(t.expenseHeadId))
       .reverse()
       .sortBy('date');
   }, [staffId, salaryExpenseHeadId]);

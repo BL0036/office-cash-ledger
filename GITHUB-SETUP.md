@@ -76,3 +76,16 @@ and republishes automatically. Every version stays in GitHub's history, so the
 - After the first visit the app can open with no internet. New versions arrive on the next online open.
 - If Google Drive backup is connected and nothing has uploaded for 24 hours, a yellow bar appears at
   the top: tap **Back up now**. See CHANGELOG-pwa-and-backup-due.md for the limits.
+
+## 9. Updating to v4 (opening balance sync, Enter-key style, petrol per bike)
+
+1. Export a backup (Settings -> Backup & Export) and Backup to Drive Now.
+2. Copy the files over your project folder, run PUSH-TO-GITHUB.bat, wait for the green tick in Actions.
+3. On each device press Ctrl+F5 (phone: close the app completely and reopen it). The first open right after publishing
+   can still show the previous version for up to 10 minutes; Ctrl+F5 skips that wait.
+4. Update the PC FIRST, press Sync Now. That publishes the PC's starting balance. Then open the phone, press Sync Now:
+   it receives the same starting balance. Check the first day's Opening on both.
+   (If both devices had typed different starting balances, the one that syncs first after the update wins.)
+5. Settings -> Data checks: look at the duplicate list and the fuel-entries check; act only if you agree.
+6. Settings -> Fast Entry: Enter key: choose Step by step (default) or Quick.
+Later updates show a "New version ready - Reload now" bar instead of needing Ctrl+F5.

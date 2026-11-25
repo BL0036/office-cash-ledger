@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useFastEntryEnterStyle } from '../hooks/useFastEntryEnterStyle';
+import { findPetrolHead, shouldPreselectPetrol } from '../lib/petrol';
 import { SlidersHorizontal, AlertTriangle, Sparkles } from 'lucide-react';
 import type { Direction } from '../types';
 import { addTransaction } from '../lib/ledger';
@@ -98,6 +100,12 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
   const expenseHeadRef = useRef<HTMLSelectElement>(null);
   const moreToggleRef = useRef<HTMLButtonElement>(null);
   const notesRef = useRef<HTMLTextAreaElement>(null);
+  const saveButtonRef = useRef<HTMLButtonElement>(null);
+  // Settings -> Fast Entry: 'step' (Enter = Tab + Save button) or 'quick' (original).
+  const enterStyle = useFastEntryEnterStyle();
+  // True once the owner (or an explicit suggestion) set the Expense Head, so the
+  // automatic Petrol pre-selection never overrides it.
+  const headTouchedRef = useRef(false);
   const staffRef = useRef<HTMLSelectElement>(null);
   const institutionRef = useRef<HTMLSelectElement>(null);
   const escTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -199,6 +207,28 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
     }
   }, [pendingExpenseHeadId, expenseHeads]);
 
+  // Petrol with a bike: the monthly petrol-per-bike report only counts entries
+  // whose Expense Head is Petrol, and Expense Head starts empty. When a bike is
+  // attached to a Travel & Fuel cash-out and no head was chosen, pre-select
+  // Petrol (visible; the owner can change or clear it, and an explicit choice
+  // or an explicit suggestion is never overridden).
+  const petrolHeadId = expenseHeads ? findPetrolHead(expenseHeads)?.id ?? null : null;
+  useEffect(() => {
+    const categoryName = categories?.find((c) => c.id === values.categoryId)?.name;
+    if (
+      shouldPreselectPetrol({
+        direction: values.direction,
+        vehicleId: values.vehicleId,
+        expenseHeadId: values.expenseHeadId,
+        headTouchedByUser: headTouchedRef.current,
+        categoryName,
+        petrolHeadId,
+      })
+    ) {
+      setValues((v) => ({ ...v, expenseHeadId: petrolHeadId }));
+    }
+  }, [values.direction, values.vehicleId, values.expenseHeadId, values.categoryId, categories, petrolHeadId]);
+
   useEffect(() => {
     return () => {
       if (escTimerRef.current) clearTimeout(escTimerRef.current);
@@ -213,6 +243,7 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
     setDropdownOpen(false);
     setHighlightedIndex(0);
     setPendingExpenseHeadId(null);
+    headTouchedRef.current = false;
     setAiSuggestion(null);
     setAiStatus('idle');
     setAiStatusMessage(null);
@@ -279,9 +310,11 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
     setValues((v) => applyFastEntryMatch(v, { ...match, suggestedExpenseHeadId: undefined }));
     if (!isCashIn) {
       if (match.suggestedExpenseHeadId === null) {
+        headTouchedRef.current = true; // a suggestion that says "no head" is deliberate
         setValues((v) => ({ ...v, expenseHeadId: null }));
         setPendingExpenseHeadId(null);
       } else if (match.suggestedExpenseHeadId) {
+        headTouchedRef.current = true;
         setPendingExpenseHeadId(match.suggestedExpenseHeadId);
       }
     }
@@ -341,6 +374,38 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
       else if (result.focus === 'category') (isCashIn ? cashInTypeRef : categoryRef).current?.focus();
       // 'description' - stay put, nothing to redirect to.
     });
+  }
+
+  /**
+   * Step-by-step style: Enter in Description. Same decision tree as Quick
+   * style (resolveDescriptionEnter) so an open dropdown / a unique match still
+   * applies its tags, but it NEVER saves - it moves on to the next field that
+   * needs input, or to the Save button when everything required is filled.
+   */
+  function handleDescriptionEnterStep(highlighted: FastEntrySuggestionMatch | undefined) {
+    const autoMatch = candidatePool ? resolveUniqueMatch(values.description, candidatePool) : null;
+    const result = resolveDescriptionEnter(values, highlighted, autoMatch, suggestions?.length ?? 0);
+    if (result.ambiguous) return; // dropdown stays open, nothing moves
+    if (result.appliedMatch) applyMatchTagsSafely(result.appliedMatch);
+    requestAnimationFrame(() => {
+      if (result.focus === 'save') saveButtonRef.current?.focus();
+      else if (result.focus === 'expenseHead') expenseHeadRef.current?.focus();
+      else if (result.focus === 'category') (isCashIn ? cashInTypeRef : categoryRef).current?.focus();
+      else if (result.focus === 'amount') amountRef.current?.focus();
+      // 'description' (nothing typed yet): stay put.
+    });
+  }
+
+  /** Step-by-step style: move focus to the next visible field, or the Save button, in on-screen order (like Tab). */
+  function focusNextStop(from: HTMLElement) {
+    const stops = Array.from(
+      containerRef.current?.querySelectorAll<HTMLElement>('input, select, textarea, [data-fast-entry-save]') ?? [],
+    ).filter((el) => !el.hasAttribute('disabled') && el.tabIndex !== -1 && el.offsetParent !== null);
+    const index = stops.indexOf(from);
+    const next = index >= 0 ? stops[index + 1] : undefined;
+    if (!next) return;
+    next.focus();
+    if (next instanceof HTMLInputElement && next.type === 'text') next.select();
   }
 
   function handleDirectionChange(direction: Direction) {
@@ -457,6 +522,29 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
       e.preventDefault();
       const count = suggestions!.length;
       setHighlightedIndex((idx) => (e.key === 'ArrowDown' ? (idx + 1) % count : (idx - 1 + count) % count));
+      return;
+    }
+
+    // "Step by step" style (Settings -> Fast Entry): Enter = Tab. Enter never
+    // saves from a field; the last stop is the visible Save button, which
+    // saves through the same validated, double-submit-guarded handleSubmit().
+    // An open suggestion dropdown still takes priority (handled inside
+    // handleDescriptionEnterStep). Quick style falls through to the original
+    // handling below, completely unchanged.
+    if (e.key === 'Enter' && enterStyle === 'step') {
+      if (e.nativeEvent.isComposing) return; // IME composition: Enter confirms the text
+      if (isDescriptionField) {
+        e.preventDefault();
+        handleDescriptionEnterStep(highlighted);
+        return;
+      }
+      // Native buttons (Save, direction toggle, "+ more fields") keep their own Enter.
+      if (target.tagName === 'BUTTON') return;
+      if (target.tagName === 'TEXTAREA' && e.shiftKey) return; // new line inside Notes
+      if (target.tagName === 'INPUT' || target.tagName === 'SELECT' || target.tagName === 'TEXTAREA') {
+        e.preventDefault();
+        focusNextStop(target);
+      }
       return;
     }
 
@@ -577,7 +665,9 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
         <div className="flex items-center gap-2">
           <h2 className="panel-title">{tr('छिटो प्रविष्टि', 'Fast Entry')}</h2>
           <span className="hidden sm:inline text-[11px] text-ink-400">
-            {tr('Enter=सुरक्षित · Tab=अर्को · Esc=रद्द', 'Enter Save · Tab Navigate · Esc Cancel')}
+            {enterStyle === 'step'
+              ? tr('Enter=अर्को · सेभ बटन=सुरक्षित · Esc=रद्द', 'Enter Next field · Save button saves · Esc Cancel')
+              : tr('Enter=सुरक्षित · Tab=अर्को · Esc=रद्द', 'Enter Save · Tab Navigate · Esc Cancel')}
           </span>
         </div>
         <button
@@ -775,6 +865,7 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
                 value={values.categoryId ?? ''}
                 onChange={(e) => {
                   setPendingExpenseHeadId(null);
+                  headTouchedRef.current = false;
                   setValues((v) => ({ ...v, categoryId: e.target.value }));
                 }}
                 className={`${fieldClass} ${borderClass(!!errors.category)}`}
@@ -801,12 +892,13 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
             <select
               ref={expenseHeadRef}
               value={values.expenseHeadId ?? ''}
-              onChange={(e) =>
+              onChange={(e) => {
+                headTouchedRef.current = true;
                 setValues((v) => ({
                   ...v,
                   expenseHeadId: e.target.value === '' ? null : e.target.value,
-                }))
-              }
+                }));
+              }}
               className={`${fieldClass} border-line-300`}
             >
               <option value="">{tr('खर्च शीर्षक', 'Expense head')}</option>
@@ -990,6 +1082,20 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
         <div className="banner banner-warning items-start py-1.5 px-2">
           <AlertTriangle size={13} className="text-amber-600 shrink-0 mt-0.5" />
           <p className="text-[11px] text-amber-700">{advanceLimitWarning}</p>
+        </div>
+      )}
+      {enterStyle === 'step' && (
+        <div className="flex justify-end pt-1">
+          <button
+            ref={saveButtonRef}
+            type="button"
+            data-fast-entry-save=""
+            onClick={() => void handleSubmit()}
+            disabled={saving}
+            className="btn btn-primary w-full sm:w-auto min-h-[44px] sm:min-h-0"
+          >
+            {saving ? tr('सुरक्षित हुँदैछ…', 'Saving…') : tr('सेभ गर्नुहोस्', 'Save')}
+          </button>
         </div>
       )}
       {saving && <p className="text-[11px] text-ink-400">{tr('सुरक्षित हुँदैछ…', 'Saving…')}</p>}
