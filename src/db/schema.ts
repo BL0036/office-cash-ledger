@@ -8,6 +8,7 @@ import {
   type FlowClass,
   type LedgerDay,
   type LedgerSetting,
+  type ReportSetting,
   type Staff,
   type StaffVehicle,
   type SyncConfig,
@@ -87,6 +88,7 @@ export class CashLedgerDB extends Dexie {
   // Phase 2: many-to-many staff<->vehicle join table — see types.ts.
   staffVehicles!: Table<StaffVehicle, string>;
   ledgerSettings!: Table<LedgerSetting, string>;
+  reportSettings!: Table<ReportSetting, string>;
   // Phase 10b: local-only, never synced to Firestore (see lib/sync.ts and
   // lib/syncConfig.ts) — a single row holding whether/which sync code this
   // device is configured with.
@@ -679,6 +681,14 @@ export class CashLedgerDB extends Dexie {
     this.version(15).stores({
       ledgerSettings: 'id, updatedAt',
     });
+
+    // Version 16: a small synced table for report settings (today: how the
+    // owner's categories/heads map onto the auditor's year-end schedule). Purely
+    // additive like version 15 - one new empty table, no .upgrade(), no existing
+    // store touched.
+    this.version(16).stores({
+      reportSettings: 'id, updatedAt',
+    });
   }
 }
 
@@ -832,6 +842,46 @@ export async function seedReferenceData(): Promise<void> {
   await ensureFinancialWithdrawalCashInType();
   await ensureVehicleServiceExpenseHead();
   await ensureGoodsAndTransportOptions();
+  await ensureAuditExpenseHeads();
+}
+
+// Expense heads for the year-end audit schedule ("Administrative and other
+// expenses"): Rent, Audit Fee, Communication ... The Cash Out form offers them
+// under the Office category as soon as they exist, so each year-end heading has a
+// head to record against. Fixed ids (two synced devices create the same rows);
+// never added if a head with the same (or an equivalent) name already exists
+// ANYWHERE - including one the owner created - and never switched back on if the
+// owner switched it off.
+const AUDIT_OFFICE_HEADS: { id: string; name: string; equivalents: string[] }[] = [
+  { id: 'builtin-head-office-rent', name: 'Rent', equivalents: ['rent'] },
+  { id: 'builtin-head-office-audit-fee', name: 'Audit Fee', equivalents: ['audit fee', 'audit fees'] },
+  { id: 'builtin-head-office-communication', name: 'Communication', equivalents: ['communication', 'telephone', 'internet'] },
+  { id: 'builtin-head-office-water-electricity', name: 'Water & Electricity', equivalents: ['water & electricity', 'water and electricity', 'electricity', 'water'] },
+  { id: 'builtin-head-office-bank-charges', name: 'Bank Charges', equivalents: ['bank charges', 'bank charges & commission', 'bank charges and commission', 'bank commission'] },
+  { id: 'builtin-head-office-insurance', name: 'Insurance', equivalents: ['insurance'] },
+  { id: 'builtin-head-office-books-periodicals', name: 'Books & Periodicals', equivalents: ['books & periodicals', 'books and periodicals', 'book and periodicals', 'book & periodicals'] },
+  { id: 'builtin-head-office-registration-renewals', name: 'Registration & Renewals', equivalents: ['registration & renewals', 'registration and renewals', 'registration', 'renewals'] },
+];
+
+async function ensureAuditExpenseHeads(): Promise<void> {
+  await db.transaction('rw', db.categories, db.expenseHeads, async () => {
+    const norm = (n: string) => n.trim().replace(/\s+/g, ' ').toLowerCase();
+    const office = (await db.categories.toArray()).find((c) => norm(c.name) === 'office');
+    if (!office?.id) return;
+    const existing = await db.expenseHeads.toArray();
+    for (const h of AUDIT_OFFICE_HEADS) {
+      const taken = existing.some((e) => e.id === h.id || h.equivalents.includes(norm(e.name)));
+      if (taken) continue;
+      await db.expenseHeads.add({
+        id: h.id,
+        categoryId: office.id,
+        name: h.name,
+        isCustom: false,
+        active: true,
+        updatedAt: Date.now(),
+      });
+    }
+  });
 }
 
 // Built-in options added for trading businesses. Fixed ids (not random) so that

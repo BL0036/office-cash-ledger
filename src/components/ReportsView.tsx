@@ -13,6 +13,7 @@ import {
   type StaffSummaryRow,
 } from '../lib/reports';
 import { useLanguage } from '../lib/i18n';
+import { AuditScheduleView } from './AuditScheduleView';
 
 const FLOW_CLASS_LABELS: Record<string, { ne: string; en: string }> = {
   operating_expense: { ne: 'सञ्चालन खर्च', en: 'Operating Expenses' },
@@ -288,6 +289,8 @@ function StaffSummaryTable({ rows }: { rows: StaffSummaryRow[] }) {
 
 export function ReportsView() {
   const { t: tr } = useLanguage();
+  // 'overview' = the existing read-only reports; 'audit' = the year-end schedule for the auditor.
+  const [view, setView] = useState<'overview' | 'audit'>('overview');
   const [expenseTable, setExpenseTable] = useState<MonthlyExpenseTableData | null>(null);
   const [petrolTable, setPetrolTable] = useState<PetrolTableData | null>(null);
   const [institutionReport, setInstitutionReport] = useState<InstitutionReportData | null>(null);
@@ -318,6 +321,29 @@ export function ReportsView() {
   return (
     <div className="mx-auto max-w-5xl px-4 sm:px-6 py-5 space-y-4 pb-24">
       <h1 className="text-page-title">{tr('प्रतिवेदन', 'Reports')}</h1>
+
+      <div role="tablist" className="flex gap-2">
+        <button
+          role="tab"
+          aria-selected={view === 'overview'}
+          onClick={() => setView('overview')}
+          className={`btn btn-sm ${view === 'overview' ? 'btn-teal' : 'btn-secondary'}`}
+        >
+          {tr('सारांश', 'Overview')}
+        </button>
+        <button
+          role="tab"
+          aria-selected={view === 'audit'}
+          onClick={() => setView('audit')}
+          className={`btn btn-sm ${view === 'audit' ? 'btn-teal' : 'btn-secondary'}`}
+        >
+          {tr('अडिट तालिका', 'Audit schedule')}
+        </button>
+      </div>
+
+      {view === 'audit' && <AuditScheduleView />}
+      {view === 'overview' && (
+        <>
 
       <SectionCard title={tr('शीर्षक अनुसार मासिक खर्च', 'Monthly Expenses by Head')}>
         {expenseTable ? (
@@ -373,6 +399,8 @@ export function ReportsView() {
           </div>
         )}
       </SectionCard>
+        </>
+      )}
     </div>
   );
 }

@@ -100,6 +100,19 @@ function ExpenseHeadDiary({ head, onBack }: { head: ExpenseHead; onBack: () => v
               <div className="min-w-0">
                 <p className="text-sm font-medium text-ink-900 truncate">{t.description}</p>
                 <p className="text-xs text-ink-500">{formatDateDisplay(t.date)}</p>
+                {/* who / what this entry is linked to - the same links the Staff,
+                    Vehicles and Savings / Finance pages use */}
+                {(t.staffId || t.vehicleId || t.institutionId) && (
+                  <p className="text-xs text-teal-700 truncate">
+                    {[
+                      t.institutionId ? institutionLookup.get(t.institutionId)?.name : null,
+                      t.staffId ? staffLookup.get(t.staffId)?.name : null,
+                      t.vehicleId ? vehicleLookup.get(t.vehicleId)?.name : null,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </p>
+                )}
               </div>
               <span className="text-sm font-semibold text-brick-700 shrink-0">
                 − {formatPaisaAsRupees(t.amountPaisa)}

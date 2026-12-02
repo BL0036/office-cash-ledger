@@ -31,6 +31,7 @@ export const SYNC_TABLES = [
   'budgets',
   'staffVehicles',
   'ledgerSettings', // the synced starting (opening) balance - see LedgerSetting in types.ts
+  'reportSettings', // report settings (audit-schedule mapping) - see ReportSetting in types.ts
 ] as const;
 
 export type SyncTableName = (typeof SYNC_TABLES)[number];
@@ -443,6 +444,7 @@ export async function applyPulledTables(pulledByTable: PulledTable[], syncedAt: 
       db.budgets,
       db.staffVehicles,
       db.ledgerSettings,
+      db.reportSettings,
       db.syncConfig,
     ],
     async () => {

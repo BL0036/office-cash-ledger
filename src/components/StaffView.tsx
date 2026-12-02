@@ -7,7 +7,7 @@ import { BsDatePicker } from './BsDatePicker';
 import { useLanguage } from '../lib/i18n';
 import { useEscapeToClose } from '../hooks/useEscapeToClose';
 import { formatPaisaAsRupees, parseRupeeInputToPaisa } from '../lib/money';
-import { getStaffTotals } from '../lib/aggregation';
+import { getStaffSalaryTotals } from '../lib/aggregation';
 import { addTransaction } from '../lib/ledger';
 import {
   addStaff,
@@ -16,6 +16,7 @@ import {
   editStaff,
   getAdvanceReferenceIds,
   getOutstandingAdvance,
+  getStaffOtherEntries,
   getSalaryReferenceIds,
   setStaffActive,
   type OutstandingAdvance,
@@ -25,7 +26,15 @@ import {
   getVehiclesForStaff,
   unassignVehicleFromStaff,
 } from '../lib/staffVehicles';
-import { useActiveVehicles, useAllStaff, useStaffSalaryTransactions, useVehiclesForStaff } from '../hooks/useLedger';
+import {
+  useActiveVehicles,
+  useAllStaff,
+  useCategoryLookup,
+  useExpenseHeadLookup,
+  useStaffSalaryTransactions,
+  useVehicleLookup,
+  useVehiclesForStaff,
+} from '../hooks/useLedger';
 
 // Phase 4: no company/office-name setting exists anywhere in this app
 // (checked SettingsView.tsx and every other file — grepped for
@@ -1028,7 +1037,17 @@ function StaffProfile({
   }, []);
 
   const payments = useStaffSalaryTransactions(staff.id!, salaryHeadId);
-  const totals = useLiveQuery(() => getStaffTotals(staff.id!), [staff.id]);
+  // Salary paid (Salary head only) - matches the payments list below. Other
+  // entries that merely have this staff attached (food, petrol ...) are listed
+  // separately further down and never counted here.
+  const totals = useLiveQuery(
+    () => (salaryHeadId ? getStaffSalaryTotals(staff.id!, salaryHeadId) : Promise.resolve(undefined)),
+    [staff.id, salaryHeadId],
+  );
+  const otherEntries = useLiveQuery(() => getStaffOtherEntries(staff.id!), [staff.id]);
+  const categoryLookup = useCategoryLookup();
+  const expenseHeadLookup = useExpenseHeadLookup();
+  const vehicleLookup = useVehicleLookup();
   const advance = useLiveQuery(() => getOutstandingAdvance(staff.id!), [staff.id]);
 
   const assignedVehicleIds = new Set((assignedVehicles ?? []).map((v) => v.id!));
@@ -1216,19 +1235,19 @@ function StaffProfile({
 
       <div className="grid grid-cols-3 gap-3">
         <div className="card p-3">
-          <p className="panel-label">{tr('यो महिना', 'This Month')}</p>
+          <p className="panel-label">{tr('तलब भुक्तानी: यो महिना', 'Salary paid: this month')}</p>
           <p className="mt-1 text-base font-semibold text-ink-900">
             {formatPaisaAsRupees(totals?.currentMonthPaisa ?? 0)}
           </p>
         </div>
         <div className="card p-3">
-          <p className="panel-label">{tr('गत महिना', 'Last Month')}</p>
+          <p className="panel-label">{tr('तलब भुक्तानी: गत महिना', 'Salary paid: last month')}</p>
           <p className="mt-1 text-base font-semibold text-ink-900">
             {formatPaisaAsRupees(totals?.previousMonthPaisa ?? 0)}
           </p>
         </div>
         <div className="card p-3">
-          <p className="panel-label">{tr('जम्मा (सबै समय)', 'Lifetime')}</p>
+          <p className="panel-label">{tr('तलब भुक्तानी: जम्मा', 'Salary paid: lifetime')}</p>
           <p className="mt-1 text-base font-semibold text-ink-900">
             {formatPaisaAsRupees(totals?.lifetimePaisa ?? 0)}
           </p>
@@ -1292,6 +1311,53 @@ function StaffProfile({
             );
           })
         )}
+      </div>
+
+      <div className="space-y-2">
+        <div>
+          <h3 className="panel-title">{tr('यो कर्मचारीसँग जोडिएका अन्य खर्च', 'Other expenses linked to this staff')}</h3>
+          <p className="text-xs text-ink-500">
+            {tr(
+              'खाजा, पेट्रोल आदि। यीले तलब वा पेश्की घटाउँदैनन् — जानकारीका लागि मात्र।',
+              'Food, petrol and similar. These do NOT reduce salary or advance - shown for reference only.',
+            )}
+          </p>
+        </div>
+        <div className="card divide-y divide-line-100">
+          {!otherEntries ? (
+            <div className="empty-state flex items-center justify-center gap-2">
+              <span className="spinner" aria-hidden="true" />
+              {tr('लोड हुँदैछ…', 'Loading…')}
+            </div>
+          ) : otherEntries.entries.length === 0 ? (
+            <p className="empty-state">{tr('अहिलेसम्म कुनै अन्य खर्च छैन।', 'No other expenses linked yet.')}</p>
+          ) : (
+            <>
+              {otherEntries.entries.map((t) => (
+                <div key={t.id} className="p-3 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-ink-900 truncate">{t.description}</p>
+                    <p className="text-xs text-ink-500 truncate">
+                      {[
+                        formatDateDisplay(t.date),
+                        t.categoryId ? categoryLookup.get(t.categoryId)?.name : null,
+                        t.expenseHeadId ? expenseHeadLookup.get(t.expenseHeadId)?.name : null,
+                        t.vehicleId ? vehicleLookup.get(t.vehicleId)?.name : null,
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')}
+                    </p>
+                  </div>
+                  <span className="text-sm font-semibold text-ink-700 shrink-0">{formatPaisaAsRupees(t.amountPaisa)}</span>
+                </div>
+              ))}
+              <div className="p-3 flex items-center justify-between text-sm font-semibold text-ink-900">
+                <span>{tr('जम्मा (तलबबाट कटौती हुँदैन)', 'Total (not deducted from salary)')}</span>
+                <span>{formatPaisaAsRupees(otherEntries.totalPaisa)}</span>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {editing && <StaffFormModal editing={staff} onClose={() => setEditing(false)} />}

@@ -1,6 +1,6 @@
 import { db } from '../db/schema';
 import { expandExpenseHeadIds } from './aliases';
-import type { Category, ExpenseHead } from '../types';
+import type { Category, ExpenseHead, Transaction } from '../types';
 import { aggregateTransactions } from './aggregation';
 import { assignVehicleToStaff, getVehiclesForStaff } from './staffVehicles';
 
@@ -377,4 +377,32 @@ export async function checkRecoveryAmount(
   }
 
   return { allowed: true, outstandingPaisa };
+}
+
+export interface StaffOtherEntries {
+  entries: Transaction[];
+  totalPaisa: number;
+}
+
+/**
+ * Entries that have this staff member attached but are NOT salary or advance
+ * (staff food, petrol used by the staff member, tea ...). They are shown on the
+ * Staff page for reference only: they never reduce the salary or the
+ * outstanding advance, which are worked out from the Salary and Advance heads
+ * alone. Same-named copies of those two heads are also excluded.
+ */
+export async function getStaffOtherEntries(staffId: string): Promise<StaffOtherEntries> {
+  const [salaryRefs, advanceRefs] = await Promise.all([getSalaryReferenceIds(), getAdvanceReferenceIds()]);
+  const excluded = new Set(
+    await expandExpenseHeadIds(
+      [salaryRefs?.salaryExpenseHead.id, advanceRefs?.advanceExpenseHead.id].filter((x): x is string => !!x),
+    ),
+  );
+  const rows = await db.transactions
+    .where('staffId')
+    .equals(staffId)
+    .filter((t) => !t.deletedAt && !(t.expenseHeadId != null && excluded.has(t.expenseHeadId)))
+    .toArray();
+  rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+  return { entries: rows, totalPaisa: rows.reduce((sum, t) => sum + t.amountPaisa, 0) };
 }

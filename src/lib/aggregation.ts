@@ -232,6 +232,32 @@ export async function getStaffTotals(staffId: string, now: Date = new Date()): P
   };
 }
 
+/**
+ * Salary actually paid to one staff member (Salary expense head only), this
+ * month / last month / lifetime. Unlike getStaffTotals - which adds up EVERY
+ * entry that has this staff attached (food, petrol, advances ...) - this one
+ * matches the salary-payments list on the Staff page, so a staff-linked food or
+ * petrol entry can never make it look like more salary was paid.
+ * (A head filter also matches same-named copies of the head, see aliases.ts.)
+ */
+export async function getStaffSalaryTotals(
+  staffId: string,
+  salaryHeadId: string,
+  now: Date = new Date(),
+): Promise<StaffTotals> {
+  const { current, previous } = monthlyDateRanges(now);
+  const [currentMonthResults, previousMonthResults, lifetimeResults] = await Promise.all([
+    aggregateTransactions({ groupBy: 'staff', expenseHeadId: salaryHeadId, dateFrom: current.from, dateTo: current.to }),
+    aggregateTransactions({ groupBy: 'staff', expenseHeadId: salaryHeadId, dateFrom: previous.from, dateTo: previous.to }),
+    aggregateTransactions({ groupBy: 'staff', expenseHeadId: salaryHeadId }),
+  ]);
+  return {
+    currentMonthPaisa: extractGroupTotal(currentMonthResults, staffId),
+    previousMonthPaisa: extractGroupTotal(previousMonthResults, staffId),
+    lifetimePaisa: extractGroupTotal(lifetimeResults, staffId),
+  };
+}
+
 export interface PeriodTotals {
   currentMonthPaisa: number;
   previousMonthPaisa: number;

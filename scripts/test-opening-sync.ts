@@ -143,7 +143,7 @@ async function main() {
   assertEqual('both devices hold the same rows', afterPc, afterMobile);
   assertEqual('exactly ONE starting-balance row exists', afterPc.settings, 1);
   assertEqual('built-in categories were not doubled by two fresh devices syncing', afterPc.categories, 10);
-  assertEqual('built-in expense heads not doubled', afterPc.heads, 7);
+  assertEqual('built-in expense heads not doubled (7 original + 8 audit-schedule Office heads)', afterPc.heads, 15);
   assertEqual('built-in cash-in types not doubled', afterPc.types, 7);
 
   console.log('\n[8] Offline changes on both devices, then sync (including a simultaneous opening change)');
@@ -171,7 +171,7 @@ async function main() {
   assertEqual('...and publishes it as the synced starting balance', (await db.ledgerSettings.get('opening-balance'))?.openingBalancePaisa, 42000_00);
   assertEqual('version 13 backup rejected', validateBackupPayload({ ...legacy, schemaVersion: 13 }).valid, false);
   assertEqual('version 10 backup rejected', validateBackupPayload({ ...legacy, schemaVersion: 10 }).valid, false);
-  assertEqual('a NEWER backup (version 16) rejected', validateBackupPayload({ ...legacy, schemaVersion: 16 }).valid, false);
+  assertEqual('a NEWER backup (version 17) rejected', validateBackupPayload({ ...legacy, schemaVersion: 17 }).valid, false);
 
   console.log('\n[10] Upgrading a device that already has a starting balance only in its day rows');
   const UPG = new CashLedgerDB('upgrading'); switchTo(UPG); await seedReferenceData();

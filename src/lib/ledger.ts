@@ -16,6 +16,24 @@ async function ensureLedgerDay(date: string): Promise<LedgerDay> {
   if (existing) return existing;
 
   const anyDayExists = (await db.ledgerDays.count()) > 0;
+
+  // Review fix: a ledger from before the synced starting balance existed keeps
+  // its starting balance ONLY as the first day's manual opening. Creating an
+  // EARLIER day would hand "first day" to the new row (opening 0) and the
+  // cascade would then overwrite and lose that amount. Publish it as the
+  // synced setting first, so it survives. Only when it is non-zero and no
+  // setting exists yet (same rule as ensureOpeningBalanceSetting).
+  if (anyDayExists && !(await db.ledgerSettings.get(OPENING_BALANCE_SETTING_ID))) {
+    const first = await db.ledgerDays.orderBy('date').first();
+    if (first && date < first.date && first.isManualOpening && first.openingBalancePaisa !== 0) {
+      await db.ledgerSettings.put({
+        id: OPENING_BALANCE_SETTING_ID,
+        openingBalancePaisa: first.openingBalancePaisa,
+        updatedAt: Date.now(),
+      });
+    }
+  }
+
   const day: LedgerDay = {
     date,
     openingBalancePaisa: 0,
@@ -174,6 +192,7 @@ export type EditableTransactionFields = Partial<
     | 'date'
     | 'staffId'
     | 'vehicleId'
+    | 'institutionId'
   >
 >;
 

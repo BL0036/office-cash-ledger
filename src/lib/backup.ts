@@ -8,6 +8,7 @@ import type {
   FinancialInstitution,
   LedgerDay,
   LedgerSetting,
+  ReportSetting,
   Staff,
   StaffVehicle,
   Transaction,
@@ -55,6 +56,8 @@ export interface BackupPayload {
   // made before version 15 still validates and restores (it then falls back
   // to the manually flagged first day, exactly as before).
   ledgerSettings?: LedgerSetting[];
+  // Version 16: report settings (audit-schedule mapping). Optional for the same reason.
+  reportSettings?: ReportSetting[];
 }
 
 // Every table a backup file must contain to be considered structurally
@@ -100,6 +103,7 @@ export async function exportBackup(): Promise<BackupPayload> {
     budgets,
     staffVehicles,
     ledgerSettings,
+    reportSettings,
   ] = await Promise.all([
     db.transactions.toArray(),
     db.ledgerDays.toArray(),
@@ -112,6 +116,7 @@ export async function exportBackup(): Promise<BackupPayload> {
     db.budgets.toArray(),
     db.staffVehicles.toArray(),
     db.ledgerSettings.toArray(),
+    db.reportSettings.toArray(),
   ]);
 
   return {
@@ -129,6 +134,7 @@ export async function exportBackup(): Promise<BackupPayload> {
     budgets,
     staffVehicles,
     ledgerSettings,
+    reportSettings,
   };
 }
 
@@ -242,6 +248,7 @@ export async function restoreFromBackup(fileContents: string): Promise<RestoreRe
       db.budgets,
       db.staffVehicles,
       db.ledgerSettings,
+      db.reportSettings,
     ],
     async () => {
       await Promise.all([
@@ -256,6 +263,7 @@ export async function restoreFromBackup(fileContents: string): Promise<RestoreRe
         db.budgets.clear(),
         db.staffVehicles.clear(),
         db.ledgerSettings.clear(),
+        db.reportSettings.clear(),
       ]);
 
       // Master/reference data, then transactions. No functional ordering
@@ -282,6 +290,8 @@ export async function restoreFromBackup(fileContents: string): Promise<RestoreRe
       // end then publishes it.
       const restoredSettings = (payload.ledgerSettings ?? []).map((row) => ({ ...row, updatedAt: Date.now() }));
       if (restoredSettings.length > 0) await db.ledgerSettings.bulkPut(restoredSettings);
+      // Report settings come back exactly as saved.
+      if ((payload.reportSettings ?? []).length > 0) await db.reportSettings.bulkPut(payload.reportSettings!);
 
       // Rebuild every LedgerDay — see this function's doc comment above.
       //

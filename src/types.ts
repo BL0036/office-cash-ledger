@@ -69,6 +69,18 @@ export interface LedgerSetting {
   updatedAt: number;
 }
 
+/**
+ * A synced report setting (Dexie version 16). One row per report, the id names
+ * it ('audit-schedule' = the year-end "Administrative and other expenses"
+ * schedule). `valueJson` is the setting as JSON text so the shape can grow
+ * without another database change. Syncs like every other table (last write wins).
+ */
+export interface ReportSetting {
+  id: string;
+  valueJson: string;
+  updatedAt: number;
+}
+
 export interface LedgerDay {
   date: string; // 'YYYY-MM-DD', primary key -- unaffected by the Phase 10a UUID migration
   openingBalancePaisa: number;

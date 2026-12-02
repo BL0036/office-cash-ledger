@@ -11,7 +11,12 @@ import {
 } from '../lib/duplicates';
 import { findFuelEntriesWithoutHead, setFuelEntriesToPetrol, type FuelEntryNeedingHead } from '../lib/petrol';
 import { formatPaisaAsRupees } from '../lib/money';
-import { useAllVehicles } from '../hooks/useLedger';
+import { useActiveInstitutions, useAllVehicles } from '../hooks/useLedger';
+import {
+  findFinanceEntriesWithoutInstitution,
+  linkEntryToInstitution,
+  type UnlinkedFinanceEntry,
+} from '../lib/institutionLinks';
 
 // Settings -> "Data checks": two read-first tools. Nothing here runs by itself;
 // every change needs a tap on a confirm button, and nothing is ever deleted.
@@ -27,6 +32,9 @@ export function DataChecksSection() {
   const [groups, setGroups] = useState<DuplicateGroup[] | null>(null);
   const [plan, setPlan] = useState<HidePlanItem[]>([]);
   const [fuel, setFuel] = useState<FuelEntryNeedingHead[] | null>(null);
+  const [unlinked, setUnlinked] = useState<UnlinkedFinanceEntry[] | null>(null);
+  const [pick, setPick] = useState<Record<string, string>>({});
+  const institutions = useActiveInstitutions();
   const [busy, setBusy] = useState<'idle' | 'backup' | 'hide' | 'fuel'>('idle');
   const [confirm, setConfirm] = useState<'none' | 'hide' | 'fuel'>('none');
   const [message, setMessage] = useState<string | null>(null);
@@ -36,6 +44,7 @@ export function DataChecksSection() {
     setGroups(await findDuplicateGroups());
     setPlan(await planUnusedDuplicateHiding());
     setFuel(await findFuelEntriesWithoutHead());
+    setUnlinked(await findFinanceEntriesWithoutInstitution());
   }, []);
 
   useEffect(() => {
@@ -86,6 +95,19 @@ export function DataChecksSection() {
       setError(err instanceof Error ? err.message : tr('केही गडबड भयो।', 'Something went wrong.'));
     } finally {
       setBusy('idle');
+    }
+  }
+
+  async function runLink(entryId: string) {
+    const institutionId = pick[entryId];
+    if (!institutionId) return;
+    setError(null);
+    try {
+      await linkEntryToInstitution(entryId, institutionId);
+      setMessage(tr('संस्थासँग जोडियो।', 'Linked to the institution.'));
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : tr('केही गडबड भयो।', 'Something went wrong.'));
     }
   }
 
@@ -219,6 +241,62 @@ export function DataChecksSection() {
                 {tr('यीलाई पेट्रोल शीर्षक दिनुहोस्…', 'Set these to Petrol…')}
               </button>
             )}
+          </>
+        )}
+      </div>
+
+      {/* ---- Savings & Finance entries without an institution ---- */}
+      <div className="space-y-2 border-t border-line-100 pt-4">
+        <h3 className="text-sm font-semibold text-ink-900">
+          {tr('संस्था नजोडिएका बचत / वित्त प्रविष्टि', 'Savings & Finance entries not linked to an institution')}
+        </h3>
+        {unlinked == null ? (
+          <p className="text-sm text-ink-500">{tr('जाँच हुँदैछ…', 'Checking…')}</p>
+        ) : unlinked.length === 0 ? (
+          <p className="text-sm text-teal-700">{tr('सबै जोडिएका छन्।', 'All linked.')}</p>
+        ) : (
+          <>
+            <p className="text-xs text-ink-500">
+              {tr(
+                'यी प्रविष्टि कुनै संस्थाको पृष्ठमा देखिँदैनन् किनभने संस्था छानिएको छैन। प्रत्येकमा संस्था छानेर "जोड्नुहोस्" थिच्नुहोस्। रकम, मिति र ब्यालेन्स परिवर्तन हुँदैन।',
+                'These do not show on any institution page because no institution was chosen. Pick one for each and press Link. Amount, date and balances do not change.',
+              )}
+            </p>
+            {(institutions ?? []).length === 0 && (
+              <p className="text-xs text-brick-600">
+                {tr(
+                  'पहिले "बचत / वित्त" पृष्ठमा संस्था थप्नुहोस्।',
+                  'Add your institutions first on the "Savings / Finance" page.',
+                )}
+              </p>
+            )}
+            <ul className="divide-y divide-line-100 rounded-lg border border-line-300 max-h-64 overflow-y-auto">
+              {unlinked.slice(0, 20).map((u) => (
+                <li key={u.id} className="px-3 py-2 flex flex-wrap items-center gap-2 text-xs">
+                  <span className="flex-1 min-w-[10rem] truncate text-ink-900">
+                    {u.date} · {u.direction === 'cash_in' ? tr('आम्दानी', 'In') : tr('खर्च', 'Out')} · {u.description} ·{' '}
+                    <span className="figures">{formatPaisaAsRupees(u.amountPaisa)}</span>
+                  </span>
+                  <select
+                    value={pick[u.id] ?? ''}
+                    onChange={(e) => setPick((p) => ({ ...p, [u.id]: e.target.value }))}
+                    className="field !py-1 !text-xs w-40"
+                    aria-label={tr('संस्था', 'Institution')}
+                  >
+                    <option value="">{tr('— संस्था —', '— Institution —')}</option>
+                    {(institutions ?? []).map((i) => (
+                      <option key={i.id} value={i.id}>
+                        {i.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button onClick={() => runLink(u.id)} disabled={!pick[u.id]} className="btn btn-teal btn-sm">
+                    {tr('जोड्नुहोस्', 'Link')}
+                  </button>
+                </li>
+              ))}
+              {unlinked.length > 20 && <li className="px-3 py-1.5 text-xs text-ink-500">… +{unlinked.length - 20}</li>}
+            </ul>
           </>
         )}
       </div>
