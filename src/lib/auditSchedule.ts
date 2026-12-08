@@ -18,6 +18,8 @@ import { adIsoToBS, bsToAdIso, daysInBsMonth, type BSDate } from './bsCalendar';
 
 export const AUDIT_SETTINGS_ID = 'audit-schedule';
 export const MISC_HEADING_ID = 'misc';
+/** Freight the owner pays for goods he sold (Transport Fare / Gadi Bhada). Not Travelling. */
+export const FREIGHT_HEADING_ID = 'freight-transport';
 /** Assignment value meaning "not part of this schedule". */
 export const EXCLUDE = '__exclude';
 
@@ -39,6 +41,8 @@ export interface AuditSettings {
   assignments: Record<string, string>;
   /** Manual previous-year figures: report-year key (e.g. '2082/83') -> heading id -> paisa. */
   comparatives: Record<string, Record<string, number>>;
+  /** Built-in headings already offered to this owner (so one he deleted is not added back). */
+  builtinsSeen?: string[];
 }
 
 export const DEFAULT_HEADINGS: AuditHeading[] = [
@@ -49,6 +53,7 @@ export const DEFAULT_HEADINGS: AuditHeading[] = [
   { id: 'water-electricity', name: 'Water and electricity' },
   { id: 'bank-charges', name: 'Bank charges and commission' },
   { id: 'travelling', name: 'Travelling' },
+  { id: FREIGHT_HEADING_ID, name: 'Freight and transportation' },
   { id: 'insurance', name: 'Insurance' },
   { id: 'refreshment', name: 'Refreshment' },
   { id: 'fuel', name: 'Fuel Expenses' },
@@ -65,6 +70,7 @@ export function defaultAuditSettings(): AuditSettings {
     headings: DEFAULT_HEADINGS.map((h) => ({ ...h })),
     assignments: {},
     comparatives: {},
+    builtinsSeen: [FREIGHT_HEADING_ID],
   };
 }
 
@@ -84,12 +90,25 @@ export async function loadAuditSettings(): Promise<AuditSettings> {
         : base.headings;
     // Miscellaneous must always exist, because it catches everything not assigned elsewhere.
     if (!headings.some((h) => h.id === MISC_HEADING_ID)) headings.push({ id: MISC_HEADING_ID, name: 'Miscellaneous' });
+    // A heading added in a newer version (Freight and transportation) is offered ONCE to an
+    // owner who already saved his own list: placed after Travelling (else before Miscellaneous).
+    // Nothing else in his list, names or mappings changes.
+    const seen = Array.isArray(saved.builtinsSeen) ? saved.builtinsSeen.filter((x) => typeof x === 'string') : [];
+    if (!seen.includes(FREIGHT_HEADING_ID)) {
+      if (!headings.some((h) => h.id === FREIGHT_HEADING_ID)) {
+        const at = headings.findIndex((h) => h.id === 'travelling');
+        const pos = at >= 0 ? at + 1 : headings.findIndex((h) => h.id === MISC_HEADING_ID);
+        headings.splice(pos < 0 ? headings.length : pos, 0, { id: FREIGHT_HEADING_ID, name: 'Freight and transportation' });
+      }
+      seen.push(FREIGHT_HEADING_ID);
+    }
     return {
       organisationName: typeof saved.organisationName === 'string' ? saved.organisationName : base.organisationName,
       scheduleTitle: typeof saved.scheduleTitle === 'string' && saved.scheduleTitle.trim() ? saved.scheduleTitle : base.scheduleTitle,
       headings,
       assignments: saved.assignments && typeof saved.assignments === 'object' ? saved.assignments : {},
       comparatives: saved.comparatives && typeof saved.comparatives === 'object' ? saved.comparatives : {},
+      builtinsSeen: seen,
     };
   } catch {
     return base; // unreadable row: fall back to defaults, never crash the report
@@ -217,6 +236,10 @@ export function periodForCustomRange(from: string, to: string, lang: 'en' | 'ne'
 /** Head names that map to a heading wherever the head lives (so a head you create yourself works too). */
 const HEAD_NAME_DEFAULTS: Record<string, string> = {
   rent: 'rent',
+  'ghar bhada (rent)': 'rent',
+  'ghar bhada': 'rent',
+  'house rent': 'rent',
+  'office rent': 'rent',
   'audit fee': 'audit-fee',
   'audit fees': 'audit-fee',
   communication: 'communication',
@@ -239,12 +262,17 @@ const HEAD_NAME_DEFAULTS: Record<string, string> = {
   tiffin: 'tea-tiffin',
   khana: 'refreshment',
   petrol: 'fuel',
+  'other (miscellaneous)': MISC_HEADING_ID,
+  miscellaneous: MISC_HEADING_ID,
 };
+
+// Taxi / ride-hailing apps are local travel (never freight).
+const TRAVEL_WORDS = ['pathao', 'indrive', 'in drive'];
 
 const CATEGORY_DEFAULTS: Record<string, string> = {
   stationery: 'printing-stationery',
   'travel & fuel': 'travelling',
-  'transport fare / gadi bhada': 'travelling',
+  'transport fare / gadi bhada': FREIGHT_HEADING_ID,
   food: 'refreshment',
   // Not part of "Administrative and other expenses":
   staff: EXCLUDE, // salaries and advances belong to the staff-cost schedule
@@ -264,6 +292,7 @@ function headDefault(headName: string | null, categoryName: string): string | nu
   const h = normalizeName(headName);
   // 'Petrol' is fuel only under Travel & Fuel; everywhere else the name table decides.
   if (h === 'petrol') return normalizeName(categoryName) === 'travel & fuel' ? 'fuel' : null;
+  if (TRAVEL_WORDS.some((w) => h.includes(w))) return 'travelling';
   return HEAD_NAME_DEFAULTS[h] ?? null;
 }
 
@@ -318,6 +347,20 @@ export interface PeriodResult {
   excludedPaisa: number;
   /** Every Cash Out entry in the period (= included + excluded). */
   cashOutPaisa: number;
+  /**
+   * "Review" list: categories / heads that have entries in this period but landed in
+   * Miscellaneous or Not included, so the owner can check the mapping quickly.
+   */
+  review: ReviewItem[];
+}
+
+export interface ReviewItem {
+  categoryName: string;
+  headName: string | null;
+  /** MISC_HEADING_ID or EXCLUDE */
+  landedIn: string;
+  entryCount: number;
+  amountPaisa: number;
 }
 
 export async function computePeriod(period: Period, settings: AuditSettings): Promise<PeriodResult> {
@@ -336,6 +379,15 @@ export async function computePeriod(period: Period, settings: AuditSettings): Pr
   const excludedByCategory = new Map<string, number>();
   let included = 0;
   let excluded = 0;
+  const reviewMap = new Map<string, ReviewItem>();
+  const noteReview = (categoryName: string, headName: string | null, landedIn: string, amount: number) => {
+    const key = `${categoryName}|${headName ?? ''}|${landedIn}`;
+    const cur = reviewMap.get(key);
+    if (cur) {
+      cur.entryCount++;
+      cur.amountPaisa += amount;
+    } else reviewMap.set(key, { categoryName, headName, landedIn, entryCount: 1, amountPaisa: amount });
+  };
 
   for (const t of transactions) {
     if (t.deletedAt || t.direction !== 'cash_out') continue;
@@ -346,6 +398,7 @@ export async function computePeriod(period: Period, settings: AuditSettings): Pr
       ? resolveHeading(settings, categoryName, head?.name ?? null, category.flowClass)
       : MISC_HEADING_ID;
     if (headingId !== EXCLUDE && !knownHeadings.has(headingId)) headingId = MISC_HEADING_ID; // heading was removed
+    if (headingId === EXCLUDE || headingId === MISC_HEADING_ID) noteReview(categoryName, head?.name ?? null, headingId, t.amountPaisa);
     if (headingId === EXCLUDE) {
       excludedByCategory.set(categoryName, (excludedByCategory.get(categoryName) ?? 0) + t.amountPaisa);
       excluded += t.amountPaisa;
@@ -374,6 +427,7 @@ export async function computePeriod(period: Period, settings: AuditSettings): Pr
     includedPaisa: included,
     excludedPaisa: excluded,
     cashOutPaisa: included + excluded,
+    review: Array.from(reviewMap.values()).sort((a, b) => b.amountPaisa - a.amountPaisa),
   };
 }
 

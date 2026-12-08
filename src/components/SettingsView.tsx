@@ -30,7 +30,11 @@ import { downloadBlob, downloadTextFile } from '../lib/download';
 import * as XLSX from 'xlsx';
 import { clearSyncConfig, configureSyncCode, generateSyncCode, getSyncConfig } from '../lib/syncConfig';
 import { syncNow, type SyncSummary } from '../lib/sync';
+import { getAutoSyncController, getAutoSyncEnabled, setAutoSyncEnabled } from '../lib/autoSyncRuntime';
+import { useAutoSyncStatus } from '../hooks/useAutoSyncStatus';
 import { DataChecksSection } from './DataChecksSection';
+import { RestoreComparePanel } from './RestoreComparePanel';
+import { StorageSafetySection } from './StorageSafetySection';
 import { FastEntryStyleSection } from './FastEntryStyleSection';
 import type { SyncConfig } from '../types';
 import { useLanguage } from '../lib/i18n';
@@ -41,7 +45,7 @@ import {
   disconnect as driveDisconnect,
   getLastBackupStatus as getDriveLastBackupStatus,
   isConnected as isDriveConnected,
-  restoreFromDrive,
+  downloadDriveBackupText,
 } from '../lib/googleDriveBackup';
 import { getGoogleDriveBackupSettings } from '../lib/googleDriveSettingsStore';
 import { Eye, EyeOff } from 'lucide-react';
@@ -440,6 +444,7 @@ function BackupExportSection() {
   const [restoreStep, setRestoreStep] = useState<'idle' | 'confirming' | 'restoring' | 'done'>('idle');
   const [pendingFileContents, setPendingFileContents] = useState<string | null>(null);
   const [pendingFileName, setPendingFileName] = useState<string>('');
+  const [restoreAllowed, setRestoreAllowed] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   async function handleExportBackup() {
@@ -594,6 +599,9 @@ function BackupExportSection() {
               "This will permanently replace every transaction, staff member, vehicle, institution, category, and budget with what's in this file. A safety backup of your current data will download automatically before anything is changed, in case this restore was a mistake.",
             )}
           </p>
+          {pendingFileContents && (
+            <RestoreComparePanel backupText={pendingFileContents} onAllowedChange={setRestoreAllowed} />
+          )}
           <div className="flex gap-2 pt-1">
             <button
               onClick={handleCancelRestore}
@@ -603,6 +611,7 @@ function BackupExportSection() {
             </button>
             <button
               onClick={handleConfirmRestore}
+              disabled={!restoreAllowed}
               className="btn btn-brick btn-sm"
             >
               {tr('हो, सबै डाटा बदल्नुहोस्', 'Yes, Replace All Data')}
@@ -635,9 +644,26 @@ function BackupExportSection() {
   );
 }
 
+function hhmm(ms: number): string {
+  const d = new Date(ms);
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 function CloudSyncSection() {
   const { t: tr } = useLanguage();
   const [loading, setLoading] = useState(true);
+  const [autoOn, setAutoOn] = useState(getAutoSyncEnabled());
+  const autoStatus = useAutoSyncStatus();
+  const autoStatusText =
+    autoStatus.state === 'off'
+      ? tr('स्वचालित सिंक बन्द छ', 'Auto sync is off')
+      : autoStatus.state === 'syncing'
+        ? tr('सिंक हुँदैछ…', 'Syncing…')
+        : autoStatus.state === 'failed'
+          ? tr('सिंक असफल — फेरि प्रयास गरिनेछ', 'Sync failed - will retry')
+          : autoStatus.lastOkAt
+            ? tr(`सिंक भयो ${hhmm(autoStatus.lastOkAt)}`, `Synced ${hhmm(autoStatus.lastOkAt)}`)
+            : tr('अहिलेसम्म यो पटक सिंक भएको छैन', 'Not synced yet this time');
   const [config, setConfig] = useState<SyncConfig | null>(null);
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [busy, setBusy] = useState(false);
@@ -687,12 +713,14 @@ function CloudSyncSection() {
     setLastSummary(null);
     try {
       const summary = await syncNow();
+      getAutoSyncController().reportManual(true);
       setLastSummary(summary);
       await refresh();
     } catch (err) {
       // Part D: a failed sync leaves local data and lastSyncedAt exactly
       // as before — this error is the only thing that changed.
       setError(err instanceof Error ? err.message : tr('सिंक असफल भयो। केही परिवर्तन भएन।', 'Sync failed. Nothing was changed.'));
+      getAutoSyncController().reportManual(false, err instanceof Error ? err.message : null);
     } finally {
       setBusy(false);
     }
@@ -781,6 +809,28 @@ function CloudSyncSection() {
                 : tr('अहिलेसम्म सिंक भएको छैन', 'Never synced yet')}
             </p>
           </div>
+
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={autoOn}
+              onChange={(e) => {
+                setAutoSyncEnabled(e.target.checked);
+                setAutoOn(e.target.checked);
+              }}
+            />
+            <span>
+              <strong>{tr('स्वचालित सिंक', 'Auto sync')}</strong>{' '}
+              <span className="text-xs text-ink-500">
+                {tr(
+                  '(यही उपकरणको लागि) एप खोलेपछि, परिवर्तन गरेपछि र हरेक १० मिनेटमा आफैँ सिंक हुन्छ। यसले कहिल्यै डाटा मेट्दैन र पुनर्स्थापना गर्दैन।',
+                  '(this device only) Syncs by itself after the app opens, after you change something, and every 10 minutes. It never deletes data and never restores a backup.',
+                )}
+              </span>
+              <span className="block text-xs text-ink-500" data-testid="auto-sync-status">{autoStatusText}</span>
+            </span>
+          </label>
 
           <div className="flex flex-wrap gap-2">
             <button
@@ -1365,6 +1415,9 @@ function GoogleDriveBackupSection() {
   const [error, setError] = useState<string | null>(null);
   const [restoreConfirming, setRestoreConfirming] = useState(false);
   const [restoreDone, setRestoreDone] = useState(false);
+  const [driveText, setDriveText] = useState<string | null>(null);
+  const [driveChecking, setDriveChecking] = useState(false);
+  const [driveRestoreAllowed, setDriveRestoreAllowed] = useState(false);
 
   function refreshStatus() {
     setConnected(isDriveConnected());
@@ -1405,12 +1458,50 @@ function GoogleDriveBackupSection() {
     }
   }
 
+  // Step 1 of a Drive restore: only DOWNLOAD the file and show how it compares
+  // with what is stored now. Nothing is replaced until the owner confirms.
+  async function handleStartDriveRestore() {
+    setError(null);
+    setDriveChecking(true);
+    try {
+      const got = await downloadDriveBackupText();
+      if (!got.ok) {
+        setError(got.reason);
+        return;
+      }
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(got.content);
+      } catch {
+        setError(tr('ड्राइभको फाइल मान्य JSON होइन।', 'The file on Drive is not valid JSON.'));
+        return;
+      }
+      const v = validateBackupPayload(parsed);
+      if (!v.valid) {
+        setError(v.error);
+        return;
+      }
+      setDriveRestoreAllowed(false);
+      setDriveText(got.content);
+      setRestoreConfirming(true);
+    } finally {
+      setDriveChecking(false);
+    }
+  }
+
   async function handleConfirmRestore() {
+    if (driveText == null) return;
     setRestoreConfirming(false);
     setBusy('restoring');
     setError(null);
     try {
-      const result = await restoreFromDrive();
+      let result: { ok: true; result: Awaited<ReturnType<typeof restoreFromBackup>> } | { ok: false; reason: string };
+      try {
+        result = { ok: true, result: await restoreFromBackup(driveText) };
+      } catch (err) {
+        result = { ok: false, reason: err instanceof Error ? err.message : 'Restore from Google Drive failed.' };
+      }
+      setDriveText(null);
       if (!result.ok) {
         setError(result.reason);
       } else {
@@ -1474,8 +1565,8 @@ function GoogleDriveBackupSection() {
               {busy === 'backing-up' ? tr('ब्याकअप हुँदैछ…', 'Backing up…') : tr('अहिले ड्राइभमा ब्याकअप गर्नुहोस्', 'Backup to Drive Now')}
             </button>
             <button
-              onClick={() => setRestoreConfirming(true)}
-              disabled={busy != null}
+              onClick={handleStartDriveRestore}
+              disabled={busy != null || driveChecking}
               className="text-sm font-medium text-brick-700 border border-brick-100 hover:bg-brick-50 rounded-lg px-3 py-1.5"
             >
               {tr('ड्राइभबाट पुनर्स्थापना गर्नुहोस्…', 'Restore from Drive…')}
@@ -1509,14 +1600,18 @@ function GoogleDriveBackupSection() {
               "This will permanently replace every transaction, staff member, vehicle, institution, category, and budget with what's in the file on Drive. A safety backup of your current data will download automatically before anything is changed, in case this restore was a mistake.",
             )}
           </p>
+          {driveText && <RestoreComparePanel backupText={driveText} onAllowedChange={setDriveRestoreAllowed} />}
           <div className="flex gap-2 pt-1">
             <button
-              onClick={() => setRestoreConfirming(false)}
+              onClick={() => {
+                setRestoreConfirming(false);
+                setDriveText(null);
+              }}
               className="text-sm font-medium text-ink-700 border border-line-300 hover:bg-line-100 rounded-lg px-3 py-1.5"
             >
               {tr('रद्द गर्नुहोस्', 'Cancel')}
             </button>
-            <button onClick={handleConfirmRestore} className="btn btn-brick btn-sm">
+            <button onClick={handleConfirmRestore} disabled={!driveRestoreAllowed || driveText == null} className="btn btn-brick btn-sm">
               {tr('हो, सबै डाटा बदल्नुहोस्', 'Yes, Replace All Data')}
             </button>
           </div>
@@ -1574,6 +1669,7 @@ export function SettingsView() {
       <GoogleDriveBackupSection />
       <DataChecksSection />
       <BackupExportSection />
+      <StorageSafetySection />
     </div>
   );
 }

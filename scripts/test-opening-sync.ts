@@ -143,7 +143,7 @@ async function main() {
   assertEqual('both devices hold the same rows', afterPc, afterMobile);
   assertEqual('exactly ONE starting-balance row exists', afterPc.settings, 1);
   assertEqual('built-in categories were not doubled by two fresh devices syncing', afterPc.categories, 10);
-  assertEqual('built-in expense heads not doubled (7 original + 8 audit-schedule Office heads)', afterPc.heads, 15);
+  assertEqual('built-in expense heads not doubled (7; v7 adds no extra Office heads)', afterPc.heads, 7);
   assertEqual('built-in cash-in types not doubled', afterPc.types, 7);
 
   console.log('\n[8] Offline changes on both devices, then sync (including a simultaneous opening change)');

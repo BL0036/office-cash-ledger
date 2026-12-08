@@ -20,6 +20,7 @@ import { autoBackupTick, MIN_AUTO_BACKUP_INTERVAL_MS } from './lib/googleDriveBa
 import { todayISO, formatDateDisplay } from './lib/dates';
 import { getOrCreateLedgerDay } from './lib/ledger';
 import type { Direction, Transaction } from './types';
+import type { FastEntryFieldValues } from './lib/fastEntry';
 import { DateNav } from './components/DateNav';
 import { BalanceSummary } from './components/BalanceSummary';
 import { TransactionList } from './components/TransactionList';
@@ -38,6 +39,12 @@ import { LanguageProvider, useLanguage } from './lib/i18n';
 import { AppLockGate } from './components/AppLockGate';
 import { DriveBackupDueBanner } from './components/DriveBackupDueBanner';
 import { UpdateReadyBanner } from './components/UpdateReadyBanner';
+import { DbProblemBanner } from './components/DbProblemBanner';
+import { DataStatusLine } from './components/DataStatusLine';
+import { SyncStatusChip } from './components/SyncStatusChip';
+import { startAutoSync } from './lib/autoSyncRuntime';
+import { watchDatabase, requestPersistentStorage } from './lib/dbHealth';
+import { maybeTakeDailySafetyCopy } from './lib/safetyCopies';
 import { useAppLockState } from './hooks/useAppLock';
 import { lockNow } from './lib/appLock';
 import {
@@ -98,7 +105,7 @@ function DailyLedgerScreen() {
   const { t } = useLanguage();
   const [date, setDate] = useState(todayISO());
   const [formState, setFormState] = useState<
-    { direction: Direction; editing: Transaction | null } | null
+    { direction: Direction; editing: Transaction | null; initial?: FastEntryFieldValues | null } | null
   >(null);
 
   // Ensure a LedgerDay row exists for whichever date is being viewed, so
@@ -123,11 +130,28 @@ function DailyLedgerScreen() {
   return (
     <div className="mx-auto max-w-5xl px-4 sm:px-6 py-5 space-y-4 pb-24">
       <DateNav date={date} onChange={setDate} />
+      {date !== todayISO() && (
+        <div
+          role="status"
+          data-testid="viewing-chip"
+          className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg border border-amber-100 bg-amber-50 px-3 py-2 text-sm text-ink-900"
+        >
+          <span className="font-medium">
+            {t('तपाईं हेर्दै हुनुहुन्छ', 'Viewing')} {formatDateDisplay(date)}
+          </span>
+          <button
+            onClick={() => setDate(todayISO())}
+            className="text-sm font-semibold text-teal-700 underline underline-offset-2 hover:text-teal-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary-300 rounded"
+          >
+            {t('आजमा फर्कनुहोस्', 'Back to today')}
+          </button>
+        </div>
+      )}
       <BalanceSummary date={date} day={day} />
 
       <FastEntryBar
         date={date}
-        onOpenDetailed={(direction) => setFormState({ direction, editing: null })}
+        onOpenDetailed={(direction, typed) => setFormState({ direction, editing: null, initial: typed ?? null })}
       />
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -191,6 +215,7 @@ function DailyLedgerScreen() {
           date={date}
           direction={formState.direction}
           editing={formState.editing}
+          initial={formState.initial ?? null}
           onClose={() => setFormState(null)}
         />
       )}
@@ -301,8 +326,18 @@ function AppShell() {
   const [vehicleToOpen, setVehicleToOpen] = useState<string | null>(null);
 
   useEffect(() => {
+    // Data safety: report a blocked / closed / unopenable database in plain words,
+    // ask the browser to keep this app's data, and take the daily safety copy
+    // (kept in a separate database - see lib/safetyCopies.ts).
+    watchDatabase();
+    void requestPersistentStorage();
+    const copyTimer = setInterval(() => void maybeTakeDailySafetyCopy(), 60 * 60 * 1000);
+
     seedReferenceData()
-      .then(() => setReady(true))
+      .then(() => {
+        setReady(true);
+        void maybeTakeDailySafetyCopy();
+      })
       .catch((err) => {
         console.error('Failed to seed reference data', err);
         setReady(true);
@@ -324,6 +359,12 @@ function AppShell() {
       .catch((err) => {
         console.error('Cloud Sync: silent sign-in failed (will retry on next Sync Now)', err);
       });
+    // Automatic Cloud Sync (does nothing unless Cloud Sync is set up and the switch is on).
+    const stopAutoSync = startAutoSync();
+    return () => {
+      clearInterval(copyTimer);
+      stopAutoSync();
+    };
   }, []);
 
   // Optional Google Drive backup: opportunistic, rate-limited auto-backup
@@ -397,6 +438,8 @@ function AppShell() {
           <LockNowButton />
           <LanguageToggle />
           <p className="text-[11px] text-primary-300 figures">{formatDateDisplay(todayISO())}</p>
+          <DataStatusLine className="text-[11px] text-primary-300" />
+          <SyncStatusChip className="text-[11px] text-primary-300" />
         </div>
       </aside>
 
@@ -418,6 +461,8 @@ function AppShell() {
           </div>
           <LanguageToggle />
         </div>
+        <DataStatusLine className="px-4 -mt-1 text-[11px] text-primary-200 text-center" />
+        <SyncStatusChip className="px-4 pb-2 text-[11px] text-primary-200 text-center" />
       </header>
 
       {/* Mobile nav drawer */}
@@ -455,6 +500,7 @@ function AppShell() {
       )}
 
       <main className="flex-1 min-w-0">
+        <DbProblemBanner />
         <DriveBackupDueBanner />
         <UpdateReadyBanner />
         {!ready ? (

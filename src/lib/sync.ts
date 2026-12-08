@@ -9,6 +9,7 @@ import {
   type Firestore,
 } from 'firebase/firestore';
 import { db } from '../db/schema';
+import { createSafetyCopy } from './safetyCopies';
 import { ensureOpeningBalanceSetting, OPENING_BALANCE_SETTING_ID, recalcCascadeFrom } from './ledger';
 import { ensureSignedIn, getSyncFirestore } from './firebaseClient';
 import { getSyncConfig, updateLastSyncedAt } from './syncConfig';
@@ -59,6 +60,8 @@ export interface SyncSummary {
    * time that record is edited.
    */
   skipped: SkippedRow[];
+  /** True when this sync re-read the whole 30-day look-back window; false for a light "since last sync" pass. */
+  deepLookBack?: boolean;
   syncedAt: number;
 }
 
@@ -84,8 +87,9 @@ export interface SkippedRow {
 export const PULL_OVERLAP_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
 /** The `updatedAt` lower bound of the download query, or null for "everything". */
-export function pullFloor(sinceMs: number | null): number | null {
-  return sinceMs == null ? null : sinceMs - PULL_OVERLAP_MS;
+export function pullFloor(sinceMs: number | null, deepLookBack: boolean = true): number | null {
+  if (sinceMs == null) return null;
+  return deepLookBack ? sinceMs - PULL_OVERLAP_MS : sinceMs;
 }
 
 /** Firestore rejects a document over 1 MiB (1,048,576 bytes); stay safely under it. */
@@ -201,9 +205,12 @@ async function pullTable(
   table: SyncTableName,
   sinceMs: number | null,
   cutoff: number,
+  deepLookBack: boolean = true,
 ): Promise<PulledTable> {
   const colRef = collection(firestore, 'syncGroups', syncCode, table);
-  const floor = pullFloor(sinceMs);
+  // A light pass reads only rows changed since the last sync; the deep pass also
+  // re-reads the 30-day look-back (to catch late uploads from an offline device).
+  const floor = pullFloor(sinceMs, deepLookBack);
   const q =
     floor == null
       ? query(colRef, where('updatedAt', '<=', cutoff))
@@ -328,6 +335,9 @@ function collectAffectedDates(
 // trusted).
 const NETWORK_PHASE_TIMEOUT_MS = 20_000;
 
+/** A sync that is about to change this many rows or more first takes a safety copy. */
+export const LARGE_SYNC_APPLY_ROWS = 50;
+
 function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(message)), ms);
@@ -349,7 +359,26 @@ const OFFLINE_ERROR_MESSAGE =
 const TIMEOUT_ERROR_MESSAGE =
   "Couldn't reach Cloud Sync (timed out) — check your connection. Your data is safe locally; press Sync Now again once you're back online.";
 
-export async function syncNow(): Promise<SyncSummary> {
+export interface SyncNowOptions {
+  /**
+   * true  = re-read the whole 30-day look-back (the default: manual "Sync Now").
+   * false = light pass, only rows changed since the last sync (used by most automatic
+   *         syncs, to keep Firestore reads low; the scheduler runs a deep one about every 6 hours).
+   */
+  deepLookBack?: boolean;
+}
+
+// One sync at a time, whoever asks (the Sync Now button or the automatic scheduler):
+// a second call waits for the first to finish instead of running beside it.
+let syncChain: Promise<unknown> = Promise.resolve();
+export function syncNow(options: SyncNowOptions = {}): Promise<SyncSummary> {
+  const run = syncChain.then(() => runSyncOnce(options));
+  syncChain = run.catch(() => undefined);
+  return run;
+}
+
+async function runSyncOnce(options: SyncNowOptions): Promise<SyncSummary> {
+  const deepLookBack = options.deepLookBack !== false;
   // Captured first, before anything else — see the CONCURRENCY CUTOFF
   // note above.
   const cutoff = Date.now();
@@ -381,16 +410,21 @@ export async function syncNow(): Promise<SyncSummary> {
   // device already published its value, a later device adopts that value
   // during the pull below instead of overwriting it with its own (the first
   // publisher wins). A zero starting balance is never published at all.
-  const cloudHasOpeningBalance = await withTimeout(
-    (async () => {
-      await ensureSignedIn();
-      const snap = await getDoc(doc(firestore, 'syncGroups', config.syncCode, 'ledgerSettings', OPENING_BALANCE_SETTING_ID));
-      return snap.exists();
-    })(),
-    NETWORK_PHASE_TIMEOUT_MS,
-    TIMEOUT_ERROR_MESSAGE,
-  );
-  if (!cloudHasOpeningBalance) await ensureOpeningBalanceSetting(cutoff);
+  // The check is only needed while THIS device has no starting-balance setting yet
+  // (ensureOpeningBalanceSetting does nothing otherwise), so it is skipped - saving a
+  // network read on every sync - once the setting exists locally.
+  if (!(await db.ledgerSettings.get(OPENING_BALANCE_SETTING_ID))) {
+    const cloudHasOpeningBalance = await withTimeout(
+      (async () => {
+        await ensureSignedIn();
+        const snap = await getDoc(doc(firestore, 'syncGroups', config.syncCode, 'ledgerSettings', OPENING_BALANCE_SETTING_ID));
+        return snap.exists();
+      })(),
+      NETWORK_PHASE_TIMEOUT_MS,
+      TIMEOUT_ERROR_MESSAGE,
+    );
+    if (!cloudHasOpeningBalance) await ensureOpeningBalanceSetting(cutoff);
+  }
 
   // --- Network phase: sign in, push, then pull-and-decide. No local
   // writes happen anywhere in here — see the ATOMICITY note on this
@@ -405,7 +439,7 @@ export async function syncNow(): Promise<SyncSummary> {
       }
       const pulled: PulledTable[] = [];
       for (const table of SYNC_TABLES) {
-        const result = await pullTable(firestore, config.syncCode, table, sinceMs, cutoff);
+        const result = await pullTable(firestore, config.syncCode, table, sinceMs, cutoff, deepLookBack);
         pulledCounts[table] = result.totalFetched;
         overwrittenCounts[table] = result.overwrittenCount;
         pulled.push(result);
@@ -418,9 +452,13 @@ export async function syncNow(): Promise<SyncSummary> {
 
   // --- Local phase: apply everything in one atomic Dexie transaction. ---
   const syncedAt = cutoff;
+  // A big download changes a lot at once: keep a copy of what this device has
+  // right now first (separate database; never blocks or fails the sync).
+  const rowsToApply = pulledByTable.reduce((n, p) => n + p.toApply.length, 0);
+  if (rowsToApply >= LARGE_SYNC_APPLY_ROWS) await createSafetyCopy('before-sync');
   await applyPulledTables(pulledByTable, syncedAt);
 
-  return { pushedCounts, pulledCounts, overwrittenCounts, skipped, syncedAt };
+  return { pushedCounts, pulledCounts, overwrittenCounts, skipped, syncedAt, deepLookBack };
 }
 
 /**

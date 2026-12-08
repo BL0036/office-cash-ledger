@@ -1,5 +1,6 @@
 import { db } from '../db/schema';
 import { ensureOpeningBalanceSetting, recalcCascadeFrom } from './ledger';
+import { createSafetyCopy } from './safetyCopies';
 import type {
   Budget,
   CashInType,
@@ -233,6 +234,8 @@ export async function restoreFromBackup(fileContents: string): Promise<RestoreRe
   // validation has passed and we're actually about to perform the
   // destructive replace (Part B: automatic, not optional).
   const preRestoreSnapshot = await exportBackup();
+  // Also keep it in the separate safety-copy database (never blocks the restore).
+  await createSafetyCopy('before-restore', preRestoreSnapshot);
 
   await db.transaction(
     'rw',

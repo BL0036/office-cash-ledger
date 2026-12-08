@@ -478,6 +478,29 @@ td.n,th.n{text-align:right;white-space:nowrap}tr.total td{font-weight:700;backgr
             )}
           </div>
         )}
+
+        {schedule && schedule.current.review.length > 0 && (
+          <div className="rounded-lg border border-amber-100 bg-amber-50 p-3 text-xs space-y-1.5" data-testid="audit-review">
+            <p className="font-semibold text-ink-900">
+              {tr('जाँच्नुहोस्: यी वर्ग/शीर्ष "विविध" वा "समावेश छैन" मा परेका छन्', 'Review: these categories / heads landed in Miscellaneous or Not included')}
+            </p>
+            <ul className="divide-y divide-amber-100">
+              {schedule.current.review.map((r) => (
+                <li key={`${r.categoryName}|${r.headName ?? ''}|${r.landedIn}`} className="py-1 flex flex-wrap justify-between gap-x-3">
+                  <span>
+                    {r.categoryName}
+                    {r.headName ? ` › ${r.headName}` : ''} → <strong>{r.landedIn === EXCLUDE ? tr('समावेश छैन', 'Not included') : tr('विविध', 'Miscellaneous')}</strong>{' '}
+                    ({r.entryCount} {tr('प्रविष्टि', r.entryCount === 1 ? 'entry' : 'entries')})
+                  </span>
+                  <span className="figures">{formatAuditAmount(r.amountPaisa)}</span>
+                </li>
+              ))}
+            </ul>
+            <button onClick={() => setSetupOpen(true)} className="btn btn-secondary btn-sm">
+              {tr('जोडा मिलाउनुहोस्', 'Fix mappings')}
+            </button>
+          </div>
+        )}
       </section>
 
       {setupOpen && (

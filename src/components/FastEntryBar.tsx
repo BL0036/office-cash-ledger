@@ -1,4 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useUsualLinks } from '../hooks/useUsualLinks';
+import { AutoBadge } from './AutoBadge';
+import { setUnsaved } from '../lib/unsavedWork';
 import { useFastEntryEnterStyle } from '../hooks/useFastEntryEnterStyle';
 import { findPetrolHead, shouldPreselectPetrol } from '../lib/petrol';
 import { SlidersHorizontal, AlertTriangle, Sparkles } from 'lucide-react';
@@ -37,7 +40,7 @@ import {
 interface Props {
   date: string;
   /** Opens the existing detailed TransactionFormModal for the given direction. */
-  onOpenDetailed: (direction: Direction) => void;
+  onOpenDetailed: (direction: Direction, typed?: FastEntryFieldValues) => void;
 }
 
 const ESC_CONFIRM_WINDOW_MS = 3000;
@@ -61,7 +64,9 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
 
   // Phase 12b Part D: autocomplete dropdown state.
   const [dropdownOpen, setDropdownOpen] = useState(false);
-  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  // -1 = nothing highlighted. Enter picks a suggestion ONLY when the owner has
+  // highlighted one (arrow keys, hover or click); otherwise Enter just continues.
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
   // A category was just auto-tagged and we're waiting for that category's
   // own expense-head list to load before applying the matching head - see
   // the effect below for why this two-step dance avoids clobbering the
@@ -86,6 +91,18 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
   const activeVehicles = useActiveVehicles();
   const activeInstitutions = useActiveInstitutions();
   const candidatePool = useSuggestionCandidatePool(values.direction);
+
+  // Usual Staff/Vehicle/Institution for this description, learned from past entries
+  // (lib/usualLinks.ts). Filled in visibly with an "auto" marker; always editable.
+  // A field the owner changed by hand is never touched again for this entry.
+  type LinkField = 'staffId' | 'vehicleId' | 'institutionId';
+  const [autoFields, setAutoFields] = useState<Partial<Record<LinkField, boolean>>>({});
+  const touchedRef = useRef<Set<LinkField>>(new Set());
+  const usual = useUsualLinks(values.description, values.direction);
+  function markTouched(field: LinkField) {
+    touchedRef.current.add(field);
+    setAutoFields((a) => (a[field] ? { ...a, [field]: false } : a));
+  }
 
   const isCashIn = values.direction === 'cash_in';
   const showExpenseHead = !isCashIn && !!expenseHeads && expenseHeads.length > 0;
@@ -125,6 +142,46 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
       setValues((v) => (v.cashInTypeId == null ? { ...v, cashInTypeId: cashInTypes[0].id } : v));
     }
   }, [isCashIn, categories, cashInTypes, values.categoryId, values.cashInTypeId]);
+
+  useEffect(() => {
+    if (!usual) return;
+    const allowed: LinkField[] = values.direction === 'cash_out' ? ['staffId', 'vehicleId', 'institutionId'] : ['institutionId'];
+    const valid: Record<LinkField, Set<string>> = {
+      staffId: new Set((activeStaff ?? []).map((x) => x.id!)),
+      vehicleId: new Set((activeVehicles ?? []).map((x) => x.id!)),
+      institutionId: new Set((activeInstitutions ?? []).map((x) => x.id!)),
+    };
+    setValues((v) => {
+      let next = v;
+      const flags: Partial<Record<LinkField, boolean>> = {};
+      let filled = false;
+      for (const f of allowed) {
+        if (touchedRef.current.has(f)) continue;
+        const wanted = usual.links[f];
+        if (wanted && valid[f].has(wanted)) {
+          if (v[f] == null || autoFields[f]) {
+            if (v[f] !== wanted) next = { ...next, [f]: wanted };
+            flags[f] = true;
+            filled = true;
+          }
+        } else if (autoFields[f]) {
+          // The text changed to something with no usual link: take the old guess back.
+          next = { ...next, [f]: null };
+          flags[f] = false;
+        }
+      }
+      if (filled) setMoreOpen(true);
+      setAutoFields((a) => ({ ...a, ...flags }));
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usual]);
+
+  // Typed-but-unsaved text: the update bar asks before reloading.
+  useEffect(() => {
+    setUnsaved('fast-entry', values.description.trim() !== '' || values.amountInput.trim() !== '' || values.notes.trim() !== '');
+  }, [values.description, values.amountInput, values.notes]);
+  useEffect(() => () => setUnsaved('fast-entry', false), []);
 
   // Reset expense head when the category changes away from what it belonged to.
   useEffect(() => {
@@ -188,7 +245,7 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
   // changes shape (e.g. live reference-data edits from another tab).
   useEffect(() => {
     if (!suggestions || suggestions.length === 0) return;
-    setHighlightedIndex((idx) => (idx >= suggestions.length ? 0 : idx));
+    setHighlightedIndex((idx) => (idx >= suggestions.length ? -1 : idx));
   }, [suggestions]);
 
   // Applies a just-auto-tagged expense head only once the Expense Head
@@ -235,13 +292,15 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
     };
   }, []);
 
-  function resetForm(nextDirection: Direction = values.direction) {
+  function resetForm(nextDirection: Direction = values.direction, focusDescription = true) {
     setValues(emptyFastEntryValues(nextDirection));
+    setAutoFields({});
+    touchedRef.current = new Set();
     setMoreOpen(false);
     setErrors({});
     setEscPending(false);
     setDropdownOpen(false);
-    setHighlightedIndex(0);
+    setHighlightedIndex(-1);
     setPendingExpenseHeadId(null);
     headTouchedRef.current = false;
     setAiSuggestion(null);
@@ -249,7 +308,7 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
     setAiStatusMessage(null);
     if (escTimerRef.current) clearTimeout(escTimerRef.current);
     // Focus after the clear so the next entry can start typing immediately.
-    requestAnimationFrame(() => descriptionRef.current?.focus());
+    if (focusDescription) requestAnimationFrame(() => descriptionRef.current?.focus());
   }
 
   // Phase 6: the ONLY place a Gemini network call can originate - fired
@@ -320,7 +379,7 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
     }
     if (match.expandMoreFields) setMoreOpen(true);
     setDropdownOpen(false);
-    setHighlightedIndex(0);
+    setHighlightedIndex(-1);
   }
 
   /** Phase 12f Part D: focuses whichever field a match's nextFocusHint identifies as still needing input. */
@@ -338,8 +397,9 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
   // unit-testable without a DOM/React harness; this function only wires
   // that decision into component state and focus.
   function handleDescriptionEnter(highlighted: FastEntrySuggestionMatch | undefined) {
-    const autoMatch = candidatePool ? resolveUniqueMatch(values.description, candidatePool) : null;
-    const result = resolveDescriptionEnter(values, highlighted, autoMatch, suggestions?.length ?? 0);
+    // Enter only takes a suggestion the owner HIGHLIGHTED. No silent "unique match"
+    // pick and no "ambiguous, do nothing" stop: with nothing highlighted Enter just continues.
+    const result = resolveDescriptionEnter(values, highlighted, null, 0);
 
     if (result.ambiguous) {
       // Step 5: genuinely ambiguous - keep the dropdown open, do nothing else.
@@ -354,7 +414,7 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
         // tag until the next render) - handleSubmit validates/saves
         // exactly what this Enter resolved to, with no stale read.
         setDropdownOpen(false);
-        setHighlightedIndex(0);
+        setHighlightedIndex(-1);
         void handleSubmit(result.values);
         return;
       }
@@ -383,9 +443,8 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
    * needs input, or to the Save button when everything required is filled.
    */
   function handleDescriptionEnterStep(highlighted: FastEntrySuggestionMatch | undefined) {
-    const autoMatch = candidatePool ? resolveUniqueMatch(values.description, candidatePool) : null;
-    const result = resolveDescriptionEnter(values, highlighted, autoMatch, suggestions?.length ?? 0);
-    if (result.ambiguous) return; // dropdown stays open, nothing moves
+    const result = resolveDescriptionEnter(values, highlighted, null, 0);
+    if (result.ambiguous) return; // (cannot happen now: kept for the shared decision tree)
     if (result.appliedMatch) applyMatchTagsSafely(result.appliedMatch);
     requestAnimationFrame(() => {
       if (result.focus === 'save') saveButtonRef.current?.focus();
@@ -521,7 +580,9 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
     if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && showDropdown && isDescriptionField) {
       e.preventDefault();
       const count = suggestions!.length;
-      setHighlightedIndex((idx) => (e.key === 'ArrowDown' ? (idx + 1) % count : (idx - 1 + count) % count));
+      setHighlightedIndex((idx) =>
+        e.key === 'ArrowDown' ? (idx + 1) % count : idx <= 0 ? count - 1 : idx - 1,
+      );
       return;
     }
 
@@ -672,7 +733,12 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
         </div>
         <button
           type="button"
-          onClick={() => onOpenDetailed(values.direction)}
+          onClick={() => {
+            // Carry everything typed so far into the detailed popup, then clear this bar
+            // (the entry now lives in the popup; keeping both would invite a double entry).
+            onOpenDetailed(values.direction, values);
+            resetForm(values.direction, false);
+          }}
           className="link-teal flex items-center gap-1"
         >
           <SlidersHorizontal size={12} />
@@ -732,7 +798,7 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
             onChange={(e) => {
               setValues((v) => ({ ...v, description: e.target.value }));
               setDropdownOpen(true);
-              setHighlightedIndex(0);
+              setHighlightedIndex(-1);
               // Phase 6: a stale AI answer for the PREVIOUS text must
               // never be shown as if it applies to what's typed now.
               setAiSuggestion(null);
@@ -951,11 +1017,13 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
       >
         {!isCashIn && (
           <>
+            <div className="relative">
             <select
               ref={staffRef}
               data-fast-entry-section="more"
               value={values.staffId ?? ''}
               onChange={async (e) => {
+                markTouched('staffId');
                 const newStaffId = e.target.value === '' ? null : e.target.value;
                 // Phase 12c Part B: reuse Phase 5's exact staff→vehicle
                 // assignment rule (resolveAssignedVehicleId, also used by
@@ -987,16 +1055,20 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
                 </option>
               ))}
             </select>
+            {autoFields.staffId && <AutoBadge />}
+            </div>
 
+            <div className="relative">
             <select
               data-fast-entry-section="more"
               value={values.vehicleId ?? ''}
-              onChange={(e) =>
+              onChange={(e) => {
+                markTouched('vehicleId');
                 setValues((v) => ({
                   ...v,
                   vehicleId: e.target.value === '' ? null : e.target.value,
-                }))
-              }
+                }));
+              }}
               className={`${fieldClass} border-line-300`}
             >
               <option value="">{tr('सवारी साधन', 'Vehicle')}</option>
@@ -1006,20 +1078,23 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
                 </option>
               ))}
             </select>
+            {autoFields.vehicleId && <AutoBadge />}
+            </div>
           </>
         )}
 
-        <div>
+        <div className="relative">
           <select
             ref={institutionRef}
             data-fast-entry-section="more"
             value={values.institutionId ?? ''}
-            onChange={(e) =>
+            onChange={(e) => {
+              markTouched('institutionId');
               setValues((v) => ({
                 ...v,
                 institutionId: e.target.value === '' ? null : e.target.value,
-              }))
-            }
+              }));
+            }}
             className={`${fieldClass} border-line-300`}
           >
             <option value="">{tr('संस्था', 'Institution')}</option>
@@ -1029,6 +1104,7 @@ export function FastEntryBar({ date, onOpenDetailed }: Props) {
               </option>
             ))}
           </select>
+          {autoFields.institutionId && <AutoBadge />}
           {values.institutionId && (
             // Phase 12c Part A: a plain label clarifying what the
             // existing direction+institution combination already means

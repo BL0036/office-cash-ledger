@@ -75,6 +75,24 @@ const STAFF_INDEXES_V10 = `${STAFF_INDEXES_V9}, name`;
 const VEHICLES_INDEXES_V10 = `${VEHICLES_INDEXES_V9}, name`;
 const FINANCIAL_INSTITUTIONS_INDEXES_V10 = `${FINANCIAL_INSTITUTIONS_INDEXES_V9}, name`;
 
+/**
+ * Name of the browser database. Every site under the same web address (for
+ * example bl0036.github.io) shares ONE browser database per name, so a test
+ * copy of the app published next to the live one would read and write the live
+ * data. Build the test copy with VITE_DB_NAME=something-else to keep them apart.
+ * Without VITE_DB_NAME the name is unchanged, so the live app keeps its data.
+ */
+function readDbNameFromBuild(): string {
+  try {
+    const fromEnv = (import.meta as { env?: Record<string, string | undefined> }).env?.VITE_DB_NAME;
+    const cleaned = typeof fromEnv === 'string' ? fromEnv.trim() : '';
+    return cleaned || 'office-cash-ledger';
+  } catch {
+    return 'office-cash-ledger';
+  }
+}
+export const DEFAULT_DB_NAME = readDbNameFromBuild();
+
 export class CashLedgerDB extends Dexie {
   transactions!: Table<Transaction, string>;
   ledgerDays!: Table<LedgerDay, string>;
@@ -98,7 +116,7 @@ export class CashLedgerDB extends Dexie {
   // class (and its full, real version chain / migration logic) against
   // an isolated, disposable database rather than a hand-duplicated copy
   // of the schema — production code always uses the default.
-  constructor(name: string = 'office-cash-ledger') {
+  constructor(name: string = DEFAULT_DB_NAME) {
     super(name);
 
     // Version 1: Phase 1 — Core Daily Ledger.
@@ -842,47 +860,13 @@ export async function seedReferenceData(): Promise<void> {
   await ensureFinancialWithdrawalCashInType();
   await ensureVehicleServiceExpenseHead();
   await ensureGoodsAndTransportOptions();
-  await ensureAuditExpenseHeads();
 }
 
-// Expense heads for the year-end audit schedule ("Administrative and other
-// expenses"): Rent, Audit Fee, Communication ... The Cash Out form offers them
-// under the Office category as soon as they exist, so each year-end heading has a
-// head to record against. Fixed ids (two synced devices create the same rows);
-// never added if a head with the same (or an equivalent) name already exists
-// ANYWHERE - including one the owner created - and never switched back on if the
-// owner switched it off.
-const AUDIT_OFFICE_HEADS: { id: string; name: string; equivalents: string[] }[] = [
-  { id: 'builtin-head-office-rent', name: 'Rent', equivalents: ['rent'] },
-  { id: 'builtin-head-office-audit-fee', name: 'Audit Fee', equivalents: ['audit fee', 'audit fees'] },
-  { id: 'builtin-head-office-communication', name: 'Communication', equivalents: ['communication', 'telephone', 'internet'] },
-  { id: 'builtin-head-office-water-electricity', name: 'Water & Electricity', equivalents: ['water & electricity', 'water and electricity', 'electricity', 'water'] },
-  { id: 'builtin-head-office-bank-charges', name: 'Bank Charges', equivalents: ['bank charges', 'bank charges & commission', 'bank charges and commission', 'bank commission'] },
-  { id: 'builtin-head-office-insurance', name: 'Insurance', equivalents: ['insurance'] },
-  { id: 'builtin-head-office-books-periodicals', name: 'Books & Periodicals', equivalents: ['books & periodicals', 'books and periodicals', 'book and periodicals', 'book & periodicals'] },
-  { id: 'builtin-head-office-registration-renewals', name: 'Registration & Renewals', equivalents: ['registration & renewals', 'registration and renewals', 'registration', 'renewals'] },
-];
-
-async function ensureAuditExpenseHeads(): Promise<void> {
-  await db.transaction('rw', db.categories, db.expenseHeads, async () => {
-    const norm = (n: string) => n.trim().replace(/\s+/g, ' ').toLowerCase();
-    const office = (await db.categories.toArray()).find((c) => norm(c.name) === 'office');
-    if (!office?.id) return;
-    const existing = await db.expenseHeads.toArray();
-    for (const h of AUDIT_OFFICE_HEADS) {
-      const taken = existing.some((e) => e.id === h.id || h.equivalents.includes(norm(e.name)));
-      if (taken) continue;
-      await db.expenseHeads.add({
-        id: h.id,
-        categoryId: office.id,
-        name: h.name,
-        isCustom: false,
-        active: true,
-        updatedAt: Date.now(),
-      });
-    }
-  });
-}
+// NOTE (v7): the app no longer creates extra "Office" heads (Rent, Audit Fee, Bank
+// Charges ...) for the year-end audit schedule. They only added unwanted sub-categories
+// next to the owner's own heads. The audit schedule maps the owner's OWN categories and
+// heads (see lib/auditSchedule.ts); he adds a head in Settings only if he wants one.
+// Heads that an earlier version already created are left exactly as they are.
 
 // Built-in options added for trading businesses. Fixed ids (not random) so that
 // two devices using Cloud Sync each "create" the SAME row and sync merges them

@@ -89,3 +89,31 @@ and republishes automatically. Every version stays in GitHub's history, so the
 5. Settings -> Data checks: look at the duplicate list and the fuel-entries check; act only if you agree.
 6. Settings -> Fast Entry: Enter key: choose Step by step (default) or Quick.
 Later updates show a "New version ready - Reload now" bar instead of needing Ctrl+F5.
+
+## 10. Test copy next to the live app (IMPORTANT: shared browser data)
+
+A browser keeps data per **web address (origin)**, not per link. Every app published under the same
+address (for example `bl0036.github.io/office-cash-ledger/` and `bl0036.github.io/anything-else/`)
+shares **one** database called `office-cash-ledger` in that browser. A test copy would read, change
+and (through Restore) replace the live data.
+
+If you publish a test copy:
+
+1. Build it with its own database name, for example: `set VITE_DB_NAME=test-copy` then `npm run build`
+   (or put `VITE_DB_NAME=test-copy` in `.env` of the test project).
+2. Leave `VITE_DB_NAME` empty for the LIVE app. Then its name stays `office-cash-ledger` and all existing data is kept.
+3. Never change the name of the live app later: the app would open an empty database (your data stays in the old one).
+
+Other facts worth knowing:
+- Another device or another browser (or another Chrome profile) has its **own separate data** unless you use Cloud Sync.
+- Settings -> Data safety shows if the browser promised to keep the data, and lists the 14 newest safety copies.
+  Safety copies live in the same browser: they protect against a wrong Restore or a failed update, **not** against
+  "Clear site data" or the browser deleting everything. Keep exporting backups to a file / Google Drive.
+
+## 11. Updating to v7 (data safety, entry flow, audit mapping, auto sync)
+
+1. Export a backup and Backup to Drive Now (as in section 9).
+2. Publish as usual. Nothing in the database changes (still version 16), so nothing is migrated.
+3. Open Settings -> Data safety and Cloud Sync once. Auto sync is ON by default on every device that already has a sync code;
+   switch it off per device if you prefer manual sync.
+4. Reports -> Audit schedule: look at the yellow "Review" list and fix mappings with "Fix mappings".

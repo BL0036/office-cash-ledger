@@ -221,14 +221,12 @@ async function main() {
     originalCategoryNames.every((n) => categories.some((c) => c.name === n)),
     true,
   );
-  // Originally 7 (the brief's 6 + the unconditional "Deposit" head). The owner later asked for the year-end
-  // audit schedule headings, so 8 built-in Office heads were added (Rent, Audit Fee, Communication,
-  // Water & Electricity, Bank Charges, Insurance, Books & Periodicals, Registration & Renewals): 7 + 8 = 15.
-  // The original seven are all still present - checked by name just below.
+  // 7 (the brief's 6 + the unconditional "Deposit" head). v6 briefly added 8 built-in Office heads for the
+  // audit schedule; v7 no longer creates them (they were unwanted sub-categories), so it is 7 again.
   assertEqual(
-    '15 expense heads present (original 7 + 8 audit-schedule Office heads)',
+    '7 expense heads present (the app adds no extra Office heads)',
     expenseHeads.length,
-    15,
+    7,
   );
   assertEqual(
     'the original 7 expense heads are all still present',

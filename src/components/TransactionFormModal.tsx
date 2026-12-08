@@ -1,4 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
+import { AutoBadge } from './AutoBadge';
+import { useUsualLinks } from '../hooks/useUsualLinks';
+import { setUnsaved } from '../lib/unsavedWork';
+import type { FastEntryFieldValues } from '../lib/fastEntry';
 import { findPetrolHead, shouldPreselectPetrol } from '../lib/petrol';
 import { X } from 'lucide-react';
 import { type Direction, type Transaction } from '../types';
@@ -22,10 +26,12 @@ interface Props {
   direction: Direction;
   /** When set, the form edits this existing transaction instead of creating a new one. */
   editing?: Transaction | null;
+  /** Values already typed in Fast Entry, carried over when the owner opens the detailed popup (add mode only). */
+  initial?: Partial<FastEntryFieldValues> | null;
   onClose: () => void;
 }
 
-export function TransactionFormModal({ date, direction, editing, onClose }: Props) {
+export function TransactionFormModal({ date, direction, editing, initial, onClose }: Props) {
   const { t: tr } = useLanguage();
   const isCashIn = direction === 'cash_in';
   useEscapeToClose(onClose);
@@ -36,25 +42,26 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
   const activeVehicles = useActiveVehicles();
   const institutions = useActiveInstitutions();
 
-  const [description, setDescription] = useState(editing?.description ?? '');
+  const carried = editing ? null : (initial ?? null);
+  const [description, setDescription] = useState(editing?.description ?? carried?.description ?? '');
   const [amountInput, setAmountInput] = useState(
-    editing ? String(editing.amountPaisa / 100) : '',
+    editing ? String(editing.amountPaisa / 100) : (carried?.amountInput ?? ''),
   );
-  const [categoryId, setCategoryId] = useState<string | null>(editing?.categoryId ?? null);
+  const [categoryId, setCategoryId] = useState<string | null>(editing?.categoryId ?? carried?.categoryId ?? null);
   const [expenseHeadId, setExpenseHeadId] = useState<string | null>(
-    editing?.expenseHeadId ?? null,
+    editing?.expenseHeadId ?? carried?.expenseHeadId ?? null,
   );
-  const [cashInTypeId, setCashInTypeId] = useState<string | null>(editing?.cashInTypeId ?? null);
-  const [staffId, setStaffId] = useState<string | null>(editing?.staffId ?? null);
-  const [vehicleId, setVehicleId] = useState<string | null>(editing?.vehicleId ?? null);
-  const [institutionId, setInstitutionId] = useState<string | null>(editing?.institutionId ?? null);
-  const [referenceNumber, setReferenceNumber] = useState(editing?.referenceNumber ?? '');
-  const [notes, setNotes] = useState(editing?.notes ?? '');
+  const [cashInTypeId, setCashInTypeId] = useState<string | null>(editing?.cashInTypeId ?? carried?.cashInTypeId ?? null);
+  const [staffId, setStaffId] = useState<string | null>(editing?.staffId ?? carried?.staffId ?? null);
+  const [vehicleId, setVehicleId] = useState<string | null>(editing?.vehicleId ?? carried?.vehicleId ?? null);
+  const [institutionId, setInstitutionId] = useState<string | null>(editing?.institutionId ?? carried?.institutionId ?? null);
+  const [referenceNumber, setReferenceNumber] = useState(editing?.referenceNumber ?? carried?.referenceNumber ?? '');
+  const [notes, setNotes] = useState(editing?.notes ?? carried?.notes ?? '');
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   // True once the owner has chosen an Expense Head themselves (even "None"),
   // so the automatic Petrol pre-selection below never overrides them.
-  const [headTouched, setHeadTouched] = useState(false);
+  const [headTouched, setHeadTouched] = useState(!!carried?.expenseHeadId);
   // A ref (not just the `saving` state) so two Enter presses in the same instant
   // can never both get past the guard and save the entry twice.
   const savingLockRef = useRef(false);
@@ -66,6 +73,59 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
   const amountRef = useRef<HTMLInputElement>(null);
 
   const expenseHeads = useExpenseHeadsForCategory(categoryId);
+
+  // Usual Staff/Vehicle/Institution for this description (learned from past entries,
+  // add mode only). Shown with an "auto" marker; any field the owner changes by hand
+  // is never touched again. Same rule as Fast Entry (lib/usualLinks.ts).
+  type LinkField = 'staffId' | 'vehicleId' | 'institutionId';
+  const [autoFields, setAutoFields] = useState<Partial<Record<LinkField, boolean>>>({});
+  // Values carried from Fast Entry were already offered (and possibly cleared) there:
+  // the popup never re-suggests or overwrites them.
+  const touchedRef = useRef<Set<LinkField>>(
+    new Set<LinkField>(carried ? ['staffId', 'vehicleId', 'institutionId'] : []),
+  );
+  const usual = useUsualLinks(description, direction, !editing);
+  function markTouched(field: LinkField) {
+    touchedRef.current.add(field);
+    setAutoFields((a) => (a[field] ? { ...a, [field]: false } : a));
+  }
+  useEffect(() => {
+    if (!usual || editing) return;
+    const allowed: LinkField[] = isCashIn ? ['institutionId'] : ['staffId', 'vehicleId', 'institutionId'];
+    const valid: Record<LinkField, Set<string>> = {
+      staffId: new Set((activeStaff ?? []).map((x) => x.id!)),
+      vehicleId: new Set((activeVehicles ?? []).map((x) => x.id!)),
+      institutionId: new Set((institutions ?? []).map((x) => x.id!)),
+    };
+    const setters: Record<LinkField, (v: string | null) => void> = {
+      staffId: setStaffId,
+      vehicleId: setVehicleId,
+      institutionId: setInstitutionId,
+    };
+    const current: Record<LinkField, string | null> = { staffId, vehicleId, institutionId };
+    const flags: Partial<Record<LinkField, boolean>> = {};
+    for (const f of allowed) {
+      if (touchedRef.current.has(f)) continue;
+      const wanted = usual.links[f];
+      if (wanted && valid[f].has(wanted)) {
+        if (current[f] == null || autoFields[f]) {
+          if (current[f] !== wanted) setters[f](wanted);
+          flags[f] = true;
+        }
+      } else if (autoFields[f]) {
+        setters[f](null);
+        flags[f] = false;
+      }
+    }
+    if (Object.keys(flags).length > 0) setAutoFields((a) => ({ ...a, ...flags }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [usual]);
+
+  // Typed-but-unsaved text (add mode): the update bar asks before reloading.
+  useEffect(() => {
+    setUnsaved('detail-form', !editing && (description.trim() !== '' || amountInput.trim() !== '' || notes.trim() !== ''));
+  }, [editing, description, amountInput, notes]);
+  useEffect(() => () => setUnsaved('detail-form', false), []);
 
   // Savings & Financial deposits (cash out) and Financial Withdrawal receipts
   // (cash in) belong to a bank / cooperative / fund: show an Institution field,
@@ -89,6 +149,7 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
   // EXACTLY one assigned vehicle — with zero or 2+, it resolves to null
   // and this leaves Vehicle as-is, same as before.
   async function handleStaffChange(value: string) {
+    markTouched('staffId');
     const newStaffId = value === '' ? null : value;
     setStaffId(newStaffId);
     if (newStaffId != null) {
@@ -146,11 +207,11 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
   // Shift+Enter still starts a new line inside Notes.
   function handleFormKeyDown(e: React.KeyboardEvent<HTMLFormElement>) {
     if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
-    // Ctrl+Enter (or Cmd+Enter): Save & add another, from any field.
-    if ((e.ctrlKey || e.metaKey) && !editing) {
+    // Ctrl+Enter (or Cmd+Enter): Save & close, from any field.
+    if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       if (!savingLockRef.current) {
-        submitModeRef.current = 'another';
+        submitModeRef.current = 'close';
         e.currentTarget.requestSubmit();
       }
       return;
@@ -169,7 +230,9 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
       next.focus();
       if (next instanceof HTMLInputElement && next.type === 'text') next.select();
     } else if (!savingLockRef.current) {
-      submitModeRef.current = 'close';
+      // Plain Enter on the LAST field: Save & add another (popup stays open, cursor
+      // goes back to Description). Editing an existing entry saves and closes.
+      submitModeRef.current = editing ? 'close' : 'another';
       e.currentTarget.requestSubmit();
     }
   }
@@ -261,6 +324,8 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
         setStaffId(null);
         setVehicleId(null);
         setInstitutionId(null);
+        setAutoFields({});
+        touchedRef.current = new Set();
         setReferenceNumber('');
         setNotes('');
         setHeadTouched(false);
@@ -281,37 +346,45 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
     }
   }
 
-  const institutionField = needsInstitution ? (
+  // The Institution field is ALWAYS in the form (disabled when this category/source does
+  // not use one), so choosing Travel & Fuel, Transport, Savings ... never makes the form
+  // jump up and down.
+  const institutionField = (
     <div>
       <label className="field-label">
         {tr('संस्था', 'Institution')}{' '}
         <span className="text-ink-400 font-normal">
-          ({hasInstitutions ? tr('आवश्यक', 'required') : tr('वैकल्पिक', 'optional')})
+          ({needsInstitution ? (hasInstitutions ? tr('आवश्यक', 'required') : tr('वैकल्पिक', 'optional')) : tr('यहाँ चाहिँदैन', 'not used here')})
         </span>
+        {autoFields.institutionId && <AutoBadge inline />}
       </label>
       <select
         ref={institutionRef}
-        value={institutionId ?? ''}
-        onChange={(e) => setInstitutionId(e.target.value === '' ? null : e.target.value)}
-        className="field"
+        value={needsInstitution ? (institutionId ?? '') : ''}
+        disabled={!needsInstitution}
+        onChange={(e) => {
+          markTouched('institutionId');
+          setInstitutionId(e.target.value === '' ? null : e.target.value);
+        }}
+        className="field min-h-[44px] sm:min-h-0 disabled:bg-surface-muted disabled:text-ink-400"
       >
-        <option value="">{tr('— संस्था छान्नुहोस् —', '— Choose institution —')}</option>
+        <option value="">{needsInstitution ? tr('— संस्था छान्नुहोस् —', '— Choose institution —') : tr('— चाहिँदैन —', '— not needed —')}</option>
         {(institutions ?? []).map((i) => (
           <option key={i.id} value={i.id}>
             {i.name}
           </option>
         ))}
       </select>
-      {!hasInstitutions && (
-        <p className="mt-1 text-xs text-ink-500">
-          {tr(
-            'अहिलेसम्म कुनै संस्था छैन। पहिले "बचत / वित्त" पृष्ठमा संस्था थप्नुहोस्, त्यसपछि यहाँ छान्न मिल्छ।',
-            'No institutions yet. Add them first on the "Savings / Finance" page (like Staff on the Staff page), then you can choose one here.',
-          )}
-        </p>
-      )}
+      <p className="mt-1 text-xs text-ink-500 min-h-[2.25rem]">
+        {needsInstitution && !hasInstitutions
+          ? tr(
+              'अहिलेसम्म कुनै संस्था छैन। पहिले "बचत / वित्त" पृष्ठमा संस्था थप्नुहोस्, त्यसपछि यहाँ छान्न मिल्छ।',
+              'No institutions yet. Add them first on the "Savings / Finance" page (like Staff on the Staff page), then you can choose one here.',
+            )
+          : ''}
+      </p>
     </div>
-  ) : null;
+  );
 
   return (
     <div className="modal-overlay" role="dialog" aria-modal="true">
@@ -366,7 +439,7 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
                 <select
                   value={cashInTypeId ?? ''}
                   onChange={(e) => setCashInTypeId(e.target.value)}
-                  className="field"
+                  className="field min-h-[44px] sm:min-h-0"
                 >
                   {(cashInTypes ?? []).map((t) => (
                     <option key={t.id} value={t.id}>
@@ -387,7 +460,7 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
                     setCategoryId(e.target.value);
                     setHeadTouched(false);
                   }}
-                  className="field"
+                  className="field min-h-[44px] sm:min-h-0"
                 >
                   {(categories ?? []).map((c) => (
                     <option key={c.id} value={c.id}>
@@ -397,47 +470,50 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
                 </select>
               </div>
 
-              {expenseHeads && expenseHeads.length > 0 && (
-                <div>
-                  <label className="field-label">
-                    {tr('खर्च शीर्षक', 'Expense Head')} <span className="text-ink-400 font-normal">({tr('वैकल्पिक', 'optional')})</span>
-                  </label>
-                  <select
-                    value={expenseHeadId ?? ''}
-                    onChange={(e) => {
-                      setHeadTouched(true);
-                      setExpenseHeadId(e.target.value === '' ? null : e.target.value);
-                    }}
-                    className="field"
-                  >
-                    <option value="">{tr('कुनै पनि होइन', 'None')}</option>
-                    {expenseHeads.map((h) => (
-                      <option key={h.id} value={h.id}>
-                        {h.name}
-                      </option>
-                    ))}
-                  </select>
-                  {!editing && !headTouched && vehicleId && petrolHeadId && expenseHeadId === petrolHeadId && (
-                    <p className="mt-1 text-xs text-ink-500">
-                      {tr(
+              <div>
+                <label className="field-label">
+                  {tr('खर्च शीर्षक', 'Expense Head')}{' '}
+                  <span className="text-ink-400 font-normal">
+                    ({expenseHeads && expenseHeads.length > 0 ? tr('वैकल्पिक', 'optional') : tr('यो वर्गमा छैन', 'none for this category')})
+                  </span>
+                </label>
+                <select
+                  value={expenseHeadId ?? ''}
+                  disabled={!expenseHeads || expenseHeads.length === 0}
+                  onChange={(e) => {
+                    setHeadTouched(true);
+                    setExpenseHeadId(e.target.value === '' ? null : e.target.value);
+                  }}
+                  className="field min-h-[44px] sm:min-h-0 disabled:bg-surface-muted disabled:text-ink-400"
+                >
+                  <option value="">{tr('कुनै पनि होइन', 'None')}</option>
+                  {(expenseHeads ?? []).map((h) => (
+                    <option key={h.id} value={h.id}>
+                      {h.name}
+                    </option>
+                  ))}
+                </select>
+                <p className="mt-1 text-xs text-ink-500 min-h-[2.25rem]">
+                  {!editing && !headTouched && vehicleId && petrolHeadId && expenseHeadId === petrolHeadId
+                    ? tr(
                         'बाइक जोडिएकाले "Petrol" छानिएको छ ताकि मासिक पेट्रोल तालिकामा देखियोस्। पेट्रोल होइन भने बदल्नुहोस्।',
                         'Petrol was selected because a bike is attached, so it shows in the monthly petrol table. Change it if this is not petrol.',
-                      )}
-                    </p>
-                  )}
-                </div>
-              )}
+                      )
+                    : ''}
+                </p>
+              </div>
 
               {institutionField}
 
               <div>
                 <label className="field-label">
                   {tr('कर्मचारी', 'Staff')} <span className="text-ink-400 font-normal">({tr('वैकल्पिक', 'optional')})</span>
+                  {autoFields.staffId && <AutoBadge inline />}
                 </label>
                 <select
                   value={staffId ?? ''}
                   onChange={(e) => handleStaffChange(e.target.value)}
-                  className="field"
+                  className="field min-h-[44px] sm:min-h-0"
                 >
                   <option value="">{tr('कुनै पनि होइन', 'None')}</option>
                   {(activeStaff ?? []).map((s) => (
@@ -451,13 +527,15 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
               <div>
                 <label className="field-label">
                   {tr('सवारी साधन', 'Vehicle')} <span className="text-ink-400 font-normal">({tr('वैकल्पिक', 'optional')})</span>
+                  {autoFields.vehicleId && <AutoBadge inline />}
                 </label>
                 <select
                   value={vehicleId ?? ''}
-                  onChange={(e) =>
-                    setVehicleId(e.target.value === '' ? null : e.target.value)
-                  }
-                  className="field"
+                  onChange={(e) => {
+                    markTouched('vehicleId');
+                    setVehicleId(e.target.value === '' ? null : e.target.value);
+                  }}
+                  className="field min-h-[44px] sm:min-h-0"
                 >
                   <option value="">{tr('कुनै पनि होइन', 'None')}</option>
                   {(activeVehicles ?? []).map((v) => (
@@ -513,7 +591,7 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
                   submitModeRef.current = 'another';
                 }}
                 className="btn btn-secondary flex-1"
-                title={tr('Ctrl+Enter', 'Ctrl+Enter')}
+                title={tr('Enter (अन्तिम फिल्डमा)', 'Enter on the last field')}
               >
                 {tr('सेभ गरी अर्को थप्नुहोस्', 'Save & add another')}
               </button>
@@ -525,18 +603,22 @@ export function TransactionFormModal({ date, direction, editing, onClose }: Prop
                 submitModeRef.current = 'close';
               }}
               className={`btn flex-1 ${isCashIn ? 'btn-teal' : 'btn-brick'}`}
+              title={tr('Ctrl+Enter', 'Ctrl+Enter')}
             >
-              {saving ? tr('सुरक्षित हुँदैछ…', 'Saving…') : editing ? tr('परिवर्तन सुरक्षित गर्नुहोस्', 'Save Changes') : tr('थप्नुहोस्', 'Add')}
+              {saving ? tr('सुरक्षित हुँदैछ…', 'Saving…') : editing ? tr('परिवर्तन सुरक्षित गर्नुहोस्', 'Save Changes') : tr('सेभ गरी बन्द गर्नुहोस्', 'Save & close')}
             </button>
           </div>
-          {!editing && (
-            <p className="text-xs text-ink-400">
-              {tr(
-                'Enter = अर्को ठाउँ, अन्तिममा सेभ · Ctrl+Enter = सेभ गरी अर्को थप्नुहोस्',
-                'Enter = next field, saves on the last one · Ctrl+Enter = Save & add another',
-              )}
-            </p>
-          )}
+          <p className="text-xs text-ink-400">
+            {editing
+              ? tr(
+                  'Enter = अर्को ठाउँ, अन्तिममा सेभ गरी बन्द · Ctrl+Enter = सेभ गरी बन्द',
+                  'Enter = next field, saves & closes on the last one · Ctrl+Enter = Save & close',
+                )
+              : tr(
+                  'Enter = अर्को ठाउँ, अन्तिममा सेभ गरी अर्को थप्नुहोस् · Ctrl+Enter = सेभ गरी बन्द',
+                  'Enter = next field, on the last one Save & add another · Ctrl+Enter = Save & close',
+                )}
+          </p>
         </form>
       </div>
     </div>

@@ -498,3 +498,25 @@ export async function restoreFromDrive(): Promise<{ ok: true; result: RestoreRes
     return { ok: false, reason: err instanceof Error ? err.message : 'Restore from Google Drive failed.' };
   }
 }
+
+/**
+ * Download the backup file from Drive WITHOUT restoring it, so the screen can
+ * first show how it compares to the data stored now (see RestoreComparePanel).
+ * Restoring the returned text goes through restoreFromBackup() like every other path.
+ */
+export async function downloadDriveBackupText(): Promise<{ ok: true; content: string } | { ok: false; reason: string }> {
+  if (!isGoogleDriveConnected()) return { ok: false, reason: 'Google Drive backup is not connected.' };
+  const tokenResult = await ensureFreshAccessToken(true);
+  if (tokenResult.token == null) return { ok: false, reason: tokenResult.reason };
+  const token = tokenResult.token;
+  try {
+    const folderId = await findOrCreateFolderId(token);
+    const fileId = await findExistingFileId(token, folderId);
+    if (!fileId) return { ok: false, reason: 'No backup file found on Google Drive yet — run "Backup Now" at least once first.' };
+    const res = await driveRequest(`/files/${fileId}?alt=media`, token);
+    if (!res.ok) throw new Error(reasonForStatus(res.status));
+    return { ok: true, content: await res.text() };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : 'Could not download the backup from Google Drive.' };
+  }
+}

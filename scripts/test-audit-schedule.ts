@@ -51,7 +51,7 @@ async function main() {
   assertEqual('Stationery -> Printing and stationery', resolve('Stationery', null), 'printing-stationery');
   assertEqual('Travel & Fuel / Petrol -> Fuel Expenses', resolve('Travel & Fuel', 'Petrol'), 'fuel');
   assertEqual('Travel & Fuel (no head) -> Travelling', resolve('Travel & Fuel', null), 'travelling');
-  assertEqual('Transport Fare / Gadi Bhada -> Travelling', resolve('Transport Fare / Gadi Bhada', null), 'travelling');
+  assertEqual('Transport Fare / Gadi Bhada -> Freight and transportation (freight paid for goods sold is NOT Travelling)', resolve('Transport Fare / Gadi Bhada', null), 'freight-transport');
   assertEqual('Food / Khaja -> Tea and tiffin, Food / Khana -> Refreshment', [resolve('Food', 'Khaja'), resolve('Food', 'Khana')], ['tea-tiffin', 'refreshment']);
   assertEqual('Office / Rent, Audit Fee, Bank Charges ...', ['Rent', 'Audit Fee', 'Bank Charges', 'Insurance', 'Communication', 'Water & Electricity', 'Books & Periodicals', 'Registration & Renewals'].map((h) => resolve('Office', h)),
     ['rent', 'audit-fee', 'bank-charges', 'insurance', 'communication', 'water-electricity', 'books-periodicals', 'registration-renewals']);
@@ -65,15 +65,21 @@ async function main() {
   assertEqual('your choice for one head beats your choice for its category', resolveHeading(custom, 'Food', 'Khana', 'operating_expense'), 'refreshment');
   assertEqual('...and a head with no choice follows its category', resolveHeading({ ...custom, assignments: { [categoryKey('Food')]: 'tea-tiffin' } }, 'Food', 'Khana', 'operating_expense'), 'tea-tiffin');
 
-  console.log('\n[3] Built-in heads for the schedule are ready to use');
+  console.log('\n[3] The app does NOT add extra Office heads (v7): only the owner\'s own heads exist');
   await seedReferenceData();
   const officeHeads = async () => {
     const office = (await db.categories.toArray()).find((c) => c.name === 'Office')!;
     return (await db.expenseHeads.toArray()).filter((h) => h.categoryId === office.id).map((h) => h.name).sort();
   };
-  assertEqual('Office has the eight heads', await officeHeads(), ['Audit Fee', 'Bank Charges', 'Books & Periodicals', 'Communication', 'Insurance', 'Registration & Renewals', 'Rent', 'Water & Electricity']);
+  assertEqual('a fresh Office category has no built-in audit heads', await officeHeads(), []);
   await seedReferenceData(); await seedReferenceData();
-  assertEqual('starting the app again adds nothing', (await officeHeads()).length, 8);
+  assertEqual('starting the app again adds nothing', (await officeHeads()).length, 0);
+  // The owner adds the heads he wants himself (here: Rent and Audit Fee) - used by the totals below.
+  const officeCat = (await db.categories.toArray()).find((c) => c.name === 'Office')!;
+  for (const name of ['Rent', 'Audit Fee']) {
+    await db.expenseHeads.put({ id: `own-${name}`, categoryId: officeCat.id!, name, isCustom: true, active: true, updatedAt: Date.now() } as never);
+  }
+  assertEqual('heads the owner adds himself are kept after a restart', await (async () => { await seedReferenceData(); return officeHeads(); })(), ['Audit Fee', 'Rent']);
 
   console.log('\n[4] Totals for a year, against a brute-force count');
   const cats = await db.categories.toArray();
@@ -113,7 +119,7 @@ async function main() {
   assertEqual('Audit Fee 40,000', t['audit-fee'], 40000_00);
   assertEqual('Printing and stationery = 600 + first day 10 + last day 20 (edges in, outside days out)', t['printing-stationery'], 630_00);
   assertEqual('Fuel Expenses = Petrol 1,500', t['fuel'], 1500_00);
-  assertEqual('Travelling = Travel & Fuel 700 + Transport Fare 900', t['travelling'], 1600_00);
+  assertEqual('Travelling = Travel & Fuel 700 only; Freight and transportation = Transport Fare 900', [t['travelling'], t['freight-transport']], [700_00, 900_00]);
   assertEqual('Tea and tiffin = Khaja 250; Refreshment = Khana 800', [t['tea-tiffin'], t['refreshment']], [250_00, 800_00]);
   assertEqual('Miscellaneous = Medical & Supplies 111', t[MISC_HEADING_ID], 111_00);
   const includedExpected = 420000_00 + 40000_00 + 630_00 + 1500_00 + 1600_00 + 250_00 + 800_00 + 111_00;
@@ -168,9 +174,9 @@ async function main() {
   const loaded = await loadAuditSettings();
   assertEqual('round trip', [loaded.organisationName, loaded.assignments, loaded.comparatives], ['Test Traders', toSave.assignments, toSave.comparatives]);
   await db.reportSettings.put({ id: AUDIT_SETTINGS_ID, valueJson: '{not json', updatedAt: Date.now() });
-  assertEqual('an unreadable setting falls back to the defaults, no crash', (await loadAuditSettings()).headings.length, 14);
+  assertEqual('an unreadable setting falls back to the defaults, no crash', (await loadAuditSettings()).headings.length, 15);
   await db.reportSettings.put({ id: AUDIT_SETTINGS_ID, valueJson: JSON.stringify({ headings: [{ id: 'rent', name: 'Rent' }] }), updatedAt: Date.now() });
-  assertEqual('Miscellaneous is always put back if missing', (await loadAuditSettings()).headings.map((h) => h.id), ['rent', MISC_HEADING_ID]);
+  assertEqual('Miscellaneous is always put back if missing', (await loadAuditSettings()).headings.map((h) => h.id), ['rent', 'freight-transport', MISC_HEADING_ID]);
   await saveAuditSettings(toSave);
 
   console.log('\n[8] The Excel file');
@@ -182,7 +188,7 @@ async function main() {
   assertEqual('first row is Printing and stationery with a number, not text', [aoa[4][0], typeof aoa[4][1]], ['Printing and stationery', 'number']);
   const totalRow = aoa[aoa.length - 1];
   assertEqual('last row is the Total and equals the on-screen total', [totalRow[0], totalRow[1], totalRow[2]], ['Total', sched2.totalCurrentPaisa / 100, sched2.totalPreviousPaisa / 100]);
-  assertEqual('every heading is a row (14 + 4 header lines + total)', aoa.length, 4 + 14 + 1);
+  assertEqual('every heading is a row (15 + 4 header lines + total)', aoa.length, 4 + 15 + 1);
   assertEqual('amounts carry a thousands format', ws['B5'].z, '#,##0.00');
   const det = XLSX.utils.sheet_to_json<Record<string, unknown>>(wb.Sheets['Details']);
   assertEqual('details sheet has every included entry and sums to the total', [det.length, Math.round(det.reduce((a, r) => a + (r['Amount'] as number), 0) * 100)], [sched2.current.details.length, sched2.current.includedPaisa]);
@@ -205,7 +211,7 @@ async function main() {
   assertEqual('a version-14 backup is still accepted', validateBackupPayload(old14).valid, true);
   assertEqual('a NEWER backup (17) is rejected', validateBackupPayload({ ...old14, schemaVersion: 17 }).valid, false);
   await restoreFromBackup(JSON.stringify(old15));
-  assertEqual('restoring an old backup leaves no stale settings and the app still works', (await loadAuditSettings()).headings.length, 14);
+  assertEqual('restoring an old backup leaves no stale settings and the app still works', (await loadAuditSettings()).headings.length, 15);
 
   console.log(`\n${passed} passed, ${failed} failed`);
   if (failed > 0) process.exit(1);
