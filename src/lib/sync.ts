@@ -334,6 +334,12 @@ function collectAffectedDates(
 // that hangs rather than errors — where navigator.onLine can't be
 // trusted).
 const NETWORK_PHASE_TIMEOUT_MS = 20_000;
+// Sign-in, upload and download each get their OWN budget (they used to share a single
+// 20 s for sign-in + every upload + one download query per table, one after another,
+// which a normal phone connection could exceed - "Couldn't reach Cloud Sync (timed out)").
+const SIGN_IN_TIMEOUT_MS = 25_000;
+const UPLOAD_TIMEOUT_MS = 60_000;
+const DOWNLOAD_TIMEOUT_MS = 60_000;
 
 /** A sync that is about to change this many rows or more first takes a safety copy. */
 export const LARGE_SYNC_APPLY_ROWS = 50;
@@ -358,6 +364,9 @@ const OFFLINE_ERROR_MESSAGE =
   "No internet connection — Cloud Sync is unavailable right now. Your data is safe locally; press Sync Now again once you're back online.";
 const TIMEOUT_ERROR_MESSAGE =
   "Couldn't reach Cloud Sync (timed out) — check your connection. Your data is safe locally; press Sync Now again once you're back online.";
+/** Same message, saying WHICH step was too slow (helps tell a blocked connection from a slow one). */
+const timeoutMessageFor = (step: 'signing in' | 'uploading' | 'downloading') =>
+  TIMEOUT_ERROR_MESSAGE.replace('(timed out)', `(timed out while ${step})`);
 
 export interface SyncNowOptions {
   /**
@@ -431,23 +440,30 @@ async function runSyncOnce(options: SyncNowOptions): Promise<SyncSummary> {
   // function's docstring below. Wrapped in a single timeout so a hung
   // connection surfaces as a clear, prompt error instead of an
   // indefinitely "syncing…" UI.
-  const pulledByTable: PulledTable[] = await withTimeout(
+  await withTimeout(ensureSignedIn(), SIGN_IN_TIMEOUT_MS, timeoutMessageFor('signing in'));
+  await withTimeout(
     (async () => {
-      await ensureSignedIn();
       for (const table of SYNC_TABLES) {
         pushedCounts[table] = await pushTable(firestore, config.syncCode, table, sinceMs, cutoff, skipped);
       }
-      const pulled: PulledTable[] = [];
-      for (const table of SYNC_TABLES) {
+    })(),
+    UPLOAD_TIMEOUT_MS,
+    timeoutMessageFor('uploading'),
+  );
+  // Download: one query per table. They only READ, so they run AT THE SAME TIME (before:
+  // one after another, each waiting for the previous round trip). Results keep the
+  // SYNC_TABLES order, and nothing is written locally until all of them have arrived.
+  const pulledByTable: PulledTable[] = await withTimeout(
+    Promise.all(
+      SYNC_TABLES.map(async (table) => {
         const result = await pullTable(firestore, config.syncCode, table, sinceMs, cutoff, deepLookBack);
         pulledCounts[table] = result.totalFetched;
         overwrittenCounts[table] = result.overwrittenCount;
-        pulled.push(result);
-      }
-      return pulled;
-    })(),
-    NETWORK_PHASE_TIMEOUT_MS,
-    TIMEOUT_ERROR_MESSAGE,
+        return result;
+      }),
+    ),
+    DOWNLOAD_TIMEOUT_MS,
+    timeoutMessageFor('downloading'),
   );
 
   // --- Local phase: apply everything in one atomic Dexie transaction. ---

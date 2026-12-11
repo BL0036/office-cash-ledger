@@ -1,6 +1,6 @@
 import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, signInAnonymously, onAuthStateChanged, connectAuthEmulator, type Auth } from 'firebase/auth';
-import { getFirestore, connectFirestoreEmulator, type Firestore } from 'firebase/firestore';
+import { getFirestore, initializeFirestore, connectFirestoreEmulator, type Firestore } from 'firebase/firestore';
 
 // Phase 10b Part A: config comes from Vite env vars, never hardcoded. See
 // .env.example for the full list and README for where to find each value
@@ -93,7 +93,16 @@ function getFirebaseAuth(): Auth {
  */
 export function getSyncFirestore(): Firestore {
   if (!cachedDb) {
-    cachedDb = getFirestore(getFirebaseApp());
+    // Some phone networks / data-saver modes / proxies block Firestore's default
+    // streaming connection and every request then just hangs until the app gives up
+    // ("timed out"). With auto-detect the SDK switches to plain request/response
+    // ("long polling") by itself when the normal connection does not work. If Firestore
+    // was already created elsewhere, fall back to the existing instance.
+    try {
+      cachedDb = initializeFirestore(getFirebaseApp(), { experimentalAutoDetectLongPolling: true });
+    } catch {
+      cachedDb = getFirestore(getFirebaseApp());
+    }
     const emulatorHost = readEnvVar('VITE_FIRESTORE_EMULATOR_HOST');
     if (emulatorHost && !firestoreEmulatorConnected) {
       const [host, portStr] = emulatorHost.split(':');

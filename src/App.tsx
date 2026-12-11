@@ -490,7 +490,14 @@ function AppShell() {
                 <X size={18} />
               </button>
             </div>
-            <NavList tab={tab} onSelect={setTab} />
+            {/* Close the menu on ANY choice, also when the owner taps the page he is already on. */}
+            <NavList
+              tab={tab}
+              onSelect={(key) => {
+                setTab(key);
+                setMobileNavOpen(false);
+              }}
+            />
             <div className="px-4 py-3 border-t border-white/10 space-y-2">
               <LockNowButton />
               <LanguageToggle />

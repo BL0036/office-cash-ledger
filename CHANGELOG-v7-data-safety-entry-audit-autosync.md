@@ -47,3 +47,16 @@ No Dexie schema change (still v16). No new Firestore rules. Backups of schema 14
 - scripts/test-owner-data.ts and scripts/test-opening-sync.ts: expense-head count 15 -> 7 (the 8 built-in Office heads are no longer created).
 ## New test scripts
 legacy-opening (8), data-safety (24), usual-links (12), audit-owner-mapping (25), auto-sync (29).
+
+## v7.2 = v7.1 (no built-in Office heads) + Cloud Sync timeout fix
+Includes CHANGELOG-v7.1-sync-timeout.md (parallel downloads, per-step time limits, long-polling fallback).
+
+## v7.3 Dashboard: Today's entries
+- The three "Today" cards (Operating Expenses, Staff Payments, Savings / Deposits) are replaced by "Today's entries": every Cash In and Cash Out
+  entry of today with description, category > head (or cash-in type), staff / bike / institution, amount, and the total of each side.
+  Read-only, updates by itself (also when a sync brings an entry). The monthly numbers below are unchanged. No database change.
+
+## v7.4 Dashboard: older days + full Nepali
+- "Today's entries" can look at any older day (Previous / Next / date picker / Back to today), also showing that day's Opening and Closing cash. Read-only.
+- The whole Dashboard now follows the Nepali / English switch (it was English only before).
+- Phone menu: tapping the page you are already on now closes the menu (it stayed open before).
