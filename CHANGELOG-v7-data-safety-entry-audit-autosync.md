@@ -60,3 +60,15 @@ Includes CHANGELOG-v7.1-sync-timeout.md (parallel downloads, per-step time limit
 - "Today's entries" can look at any older day (Previous / Next / date picker / Back to today), also showing that day's Opening and Closing cash. Read-only.
 - The whole Dashboard now follows the Nepali / English switch (it was English only before).
 - Phone menu: tapping the page you are already on now closes the menu (it stayed open before).
+
+## v7.5 Faster start + Dashboard first-open fix
+- Dashboard showed no amounts on the first open (after the app was fully closed / on a new day) because today's ledger-day row is only created when the
+  Daily Ledger is opened. It now continues from the last closing cash by itself (read-only, nothing written) and refreshes live. (test:dashboard-today)
+- Start-up: the first page load downloads ~490 KB of script instead of 1,508 KB (the other screens, Excel and Firebase load only when needed; the other screens
+  are fetched in the background a few seconds after start so they still work offline). Google Fonts no longer block the first paint. The start-up checks, the
+  daily safety copy and the Firebase sign-in run after the screen is already shown.
+- Measured on a 4x slower CPU + slow network in Chromium: first-ever load ~11.4 s -> ~5.7 s (unzipped test server), warm start ~1.65 s -> ~1.4 s.
+
+## v7.6 Settings: switched-off items hidden
+- Settings > Categories / Expense Heads / Cash-In Types hide switched-off items by default; one button ("Show 7 switched-off items") shows them again so one can be
+  switched back on. Nothing is deleted (a real delete would come back from Cloud Sync, which has no delete for these tables).

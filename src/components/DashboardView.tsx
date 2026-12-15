@@ -1,10 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
+import { useLiveQuery } from 'dexie-react-hooks';
 import { AlertTriangle } from 'lucide-react';
 import { formatDateDisplay } from '../lib/dates';
 import { formatPaisaAsRupees } from '../lib/money';
 import { TodayEntriesPanel } from './TodayEntriesPanel';
 import { useLanguage } from '../lib/i18n';
-import { getDashboardData, type DashboardData } from '../lib/reports';
+import { getDashboardData } from '../lib/reports';
 
 type Tone = 'brick' | 'teal' | 'neutral';
 
@@ -25,17 +26,11 @@ function StatRow({ label, value, tone = 'neutral' }: { label: string; value: str
 
 export function DashboardView() {
   const { t } = useLanguage();
-  const [data, setData] = useState<DashboardData | null>(null);
-
+  // Live: refreshes by itself when an entry is saved or a sync brings one in.
+  const data = useLiveQuery(() => getDashboardData(), []);
   useEffect(() => {
-    let cancelled = false;
-    getDashboardData().then((result) => {
-      if (!cancelled) setData(result);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, []);
+    if (data) performance.mark('ledger:dashboard-data');
+  }, [data]);
 
   if (!data) {
     return (

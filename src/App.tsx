@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   BookOpen,
@@ -13,9 +13,8 @@ import {
   X,
   Lock,
 } from 'lucide-react';
-import { seedReferenceData } from './db/schema';
+import { db, seedReferenceData } from './db/schema';
 import { getSyncConfig } from './lib/syncConfig';
-import { ensureSignedIn } from './lib/firebaseClient';
 import { autoBackupTick, MIN_AUTO_BACKUP_INTERVAL_MS } from './lib/googleDriveBackup';
 import { todayISO, formatDateDisplay } from './lib/dates';
 import { getOrCreateLedgerDay } from './lib/ledger';
@@ -26,13 +25,6 @@ import { BalanceSummary } from './components/BalanceSummary';
 import { TransactionList } from './components/TransactionList';
 import { TransactionFormModal } from './components/TransactionFormModal';
 import { FastEntryBar } from './components/FastEntryBar';
-import { SearchView } from './components/SearchView';
-import { DiariesView } from './components/DiariesView';
-import { SettingsView } from './components/SettingsView';
-import { StaffView } from './components/StaffView';
-import { VehiclesView } from './components/VehiclesView';
-import { InstitutionsView } from './components/InstitutionsView';
-import { ReportsView } from './components/ReportsView';
 import { DashboardView } from './components/DashboardView';
 import { useEscapeToClose } from './hooks/useEscapeToClose';
 import { LanguageProvider, useLanguage } from './lib/i18n';
@@ -57,6 +49,26 @@ import {
   useStaffLookup,
   useVehicleLookup,
 } from './hooks/useLedger';
+
+// The first page load only needs the shell, the Dashboard and the Daily Ledger. The other
+// screens (and their big libraries: Excel, Firebase ...) are loaded in separate files,
+// fetched in the background a few seconds after start so they are also ready offline.
+const SearchView = lazy(() => import('./components/SearchView').then((m) => ({ default: m.SearchView })));
+const DiariesView = lazy(() => import('./components/DiariesView').then((m) => ({ default: m.DiariesView })));
+const SettingsView = lazy(() => import('./components/SettingsView').then((m) => ({ default: m.SettingsView })));
+const StaffView = lazy(() => import('./components/StaffView').then((m) => ({ default: m.StaffView })));
+const VehiclesView = lazy(() => import('./components/VehiclesView').then((m) => ({ default: m.VehiclesView })));
+const InstitutionsView = lazy(() => import('./components/InstitutionsView').then((m) => ({ default: m.InstitutionsView })));
+const ReportsView = lazy(() => import('./components/ReportsView').then((m) => ({ default: m.ReportsView })));
+function preloadOtherViews() {
+  void import('./components/SettingsView');
+  void import('./components/ReportsView');
+  void import('./components/StaffView');
+  void import('./components/VehiclesView');
+  void import('./components/InstitutionsView');
+  void import('./components/SearchView');
+  void import('./components/DiariesView');
+}
 
 type Tab =
   | 'dashboard'
@@ -332,16 +344,37 @@ function AppShell() {
     watchDatabase();
     void requestPersistentStorage();
     const copyTimer = setInterval(() => void maybeTakeDailySafetyCopy(), 60 * 60 * 1000);
+    // Heavy start-up chores wait until the screen is already usable (slow phones).
+    const idle = (fn: () => void, ms: number) => setTimeout(() => ('requestIdleCallback' in window ? (window as unknown as { requestIdleCallback: (f: () => void) => void }).requestIdleCallback(fn) : fn()), ms);
+    const preloadTimer = idle(preloadOtherViews, 4000);
+    const firstCopyTimer = idle(() => void maybeTakeDailySafetyCopy(), 20000);
 
-    seedReferenceData()
-      .then(() => {
-        setReady(true);
-        void maybeTakeDailySafetyCopy();
+    // Slow phones: the start-up checks (seedReferenceData) write to the database, and those
+    // writes make the Dashboard's reads wait. When the database is already set up, show the
+    // app first and run the checks about 1.5 s later in the background (lists update by
+    // themselves). A brand-new, empty database still runs the first setup straight away.
+    const runSeed = () =>
+      seedReferenceData()
+        .then(() => {
+          performance.mark('ledger:seed-done'); // start-up timing marks (visible in browser dev tools)
+          setReady(true);
+        })
+        .catch((err) => {
+          console.error('Failed to seed reference data', err);
+          setReady(true);
+        });
+    let seedTimer: ReturnType<typeof setTimeout> | null = null;
+    db.categories
+      .count()
+      .then((n) => {
+        if (n > 0) {
+          setReady(true);
+          seedTimer = setTimeout(() => void runSeed(), 1500);
+        } else {
+          void runSeed();
+        }
       })
-      .catch((err) => {
-        console.error('Failed to seed reference data', err);
-        setReady(true);
-      });
+      .catch(() => void runSeed());
 
     // Phase 10b Part A: if a sync code is configured, silently sign in
     // with Firebase Anonymous Auth on app start (no UI, no prompt) so the
@@ -352,17 +385,23 @@ function AppShell() {
     // non-blocking: a failure here (e.g. offline) never blocks the app —
     // syncNow() will simply retry the sign-in itself when Sync Now is
     // actually pressed.
-    getSyncConfig()
-      .then((config) => {
-        if (config) return ensureSignedIn();
-      })
-      .catch((err) => {
-        console.error('Cloud Sync: silent sign-in failed (will retry on next Sync Now)', err);
-      });
+    const signInTimer = setTimeout(() => {
+      getSyncConfig()
+        .then(async (config) => {
+          if (config) return (await import('./lib/firebaseClient')).ensureSignedIn();
+        })
+        .catch((err) => {
+          console.error('Cloud Sync: silent sign-in failed (will retry on next Sync Now)', err);
+        });
+    }, 3000);
     // Automatic Cloud Sync (does nothing unless Cloud Sync is set up and the switch is on).
     const stopAutoSync = startAutoSync();
     return () => {
       clearInterval(copyTimer);
+      clearTimeout(preloadTimer);
+      clearTimeout(firstCopyTimer);
+      clearTimeout(signInTimer);
+      if (seedTimer) clearTimeout(seedTimer);
       stopAutoSync();
     };
   }, []);
@@ -510,6 +549,13 @@ function AppShell() {
         <DbProblemBanner />
         <DriveBackupDueBanner />
         <UpdateReadyBanner />
+        <Suspense
+          fallback={
+            <div className="flex items-center justify-center gap-2 p-8 text-sm text-ink-400">
+              <span className="spinner" aria-hidden="true" />
+            </div>
+          }
+        >
         {!ready ? (
           <div className="flex items-center justify-center gap-2 p-8 text-sm text-ink-400">
             <span className="spinner" aria-hidden="true" />
@@ -537,6 +583,7 @@ function AppShell() {
         ) : (
           <SettingsView />
         )}
+        </Suspense>
       </main>
     </div>
   );

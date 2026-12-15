@@ -4,7 +4,7 @@
 
 import { db, DEFAULT_DB_NAME } from '../db/schema';
 import { getSyncConfig } from './syncConfig';
-import { syncNow, SYNC_TABLES } from './sync';
+import { SYNC_TABLES } from './syncTables';
 import { createAutoSync, type AutoSyncController } from './autoSync';
 
 const KEY_ENABLED = `${DEFAULT_DB_NAME}.autoSync.enabled`;
@@ -42,7 +42,8 @@ export function getAutoSyncController(): AutoSyncController {
     now: () => Date.now(),
     setTimeout: (fn, ms) => setTimeout(fn, ms),
     clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
-    runSync: (opts) => syncNow({ deepLookBack: opts.deepLookBack }),
+    // The Firebase SDK is big: it is loaded only when a sync actually runs, not at app start.
+    runSync: async (opts) => (await import('./sync')).syncNow({ deepLookBack: opts.deepLookBack }),
     isConfigured: async () => (await getSyncConfig()) != null,
     isEnabled: getAutoSyncEnabled,
     isVisible: () => typeof document === 'undefined' || document.visibilityState === 'visible',

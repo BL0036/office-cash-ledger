@@ -409,15 +409,21 @@ export async function getDashboardData(now: Date = new Date()): Promise<Dashboar
     db.budgets.toArray(),
   ]);
 
+  // A ledger-day row for TODAY is only created when the Daily Ledger is opened. Before that
+  // (first open of the day / first open after the app was closed) the Dashboard used to show
+  // 0 everywhere. With no row yet, today simply continues from the latest earlier day's closing
+  // cash - exactly what the row will contain once it is created. Read-only: nothing is written.
+  const lastBefore = todayDay ? null : [...allDays].reverse().find((d) => d.date < todayDate) ?? null;
+  const carriedOpening = lastBefore ? lastBefore.closingBalancePaisa : 0;
   const today: DashboardToday = {
     date: todayDate,
-    openingCashPaisa: todayDay?.openingBalancePaisa ?? 0,
+    openingCashPaisa: todayDay ? todayDay.openingBalancePaisa : carriedOpening,
     cashInPaisa: todayDay?.cashInPaisa ?? 0,
     operatingExpensesPaisa: todayFlowClass.operatingExpensePaisa,
     staffPaymentsPaisa: todayFlowClass.staffPaymentPaisa,
     savingsDepositsPaisa: todayFlowClass.savingsFinancialPaisa,
-    closingCashPaisa: todayDay?.closingBalancePaisa ?? 0,
-    hasLedgerDay: todayDay != null,
+    closingCashPaisa: todayDay ? todayDay.closingBalancePaisa : carriedOpening,
+    hasLedgerDay: todayDay != null || lastBefore != null,
   };
 
   // Total cash in for the month = every cash_in row regardless of type,

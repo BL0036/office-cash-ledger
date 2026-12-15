@@ -13,10 +13,20 @@
     <meta name="apple-mobile-web-app-title" content="Cash Ledger" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <!-- Fonts must never delay the first screen: the stylesheet is applied after it loads
+         (the app shows in the system font meanwhile, swapping once the font arrives). -->
     <link
       href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Inter+Tight:wght@600;700&display=swap"
       rel="stylesheet"
+      media="print"
+      onload="this.media='all'"
     />
+    <noscript>
+      <link
+        href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Inter+Tight:wght@600;700&display=swap"
+        rel="stylesheet"
+      />
+    </noscript>
     <title>Office Daily Cash Ledger</title>
   </head>
   <body>

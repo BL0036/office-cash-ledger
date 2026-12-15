@@ -21,21 +21,9 @@ import { getSyncConfig, updateLastSyncedAt } from './syncConfig';
 // Phase 2: `staffVehicles` (the new many-to-many join table) added,
 // following this exact same generic pattern — no special-cased sync
 // strategy for it.
-export const SYNC_TABLES = [
-  'transactions',
-  'categories',
-  'expenseHeads',
-  'cashInTypes',
-  'staff',
-  'vehicles',
-  'financialInstitutions',
-  'budgets',
-  'staffVehicles',
-  'ledgerSettings', // the synced starting (opening) balance - see LedgerSetting in types.ts
-  'reportSettings', // report settings (audit-schedule mapping) - see ReportSetting in types.ts
-] as const;
-
-export type SyncTableName = (typeof SYNC_TABLES)[number];
+import { SYNC_TABLES, type SyncTableName } from './syncTables';
+export { SYNC_TABLES };
+export type { SyncTableName };
 
 // Generic shape sync only needs to know about — the real domain types
 // (Transaction, Category, ...) all satisfy this. Firestore, not Dexie,

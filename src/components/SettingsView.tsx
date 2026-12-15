@@ -111,6 +111,27 @@ function ToggleRow({
   );
 }
 
+/**
+ * Switched-off items are hidden in these lists by default (they only add clutter, and a real
+ * delete would come back from Cloud Sync on the next sync). One button shows them again, e.g.
+ * to switch one back on. Nothing is deleted.
+ */
+function SwitchedOffToggle({ count, shown, onToggle }: { count: number; shown: boolean; onToggle: () => void }) {
+  const { t: tr } = useLanguage();
+  if (count === 0) return null;
+  return (
+    <button
+      onClick={onToggle}
+      data-testid="switched-off-toggle"
+      className="mt-1 text-xs font-medium text-teal-700 underline underline-offset-2 hover:text-teal-800"
+    >
+      {shown
+        ? tr('बन्द गरिएकाहरू लुकाउनुहोस्', 'Hide switched-off items')
+        : tr(`बन्द गरिएका ${count} वटा देखाउनुहोस्`, `Show ${count} switched-off item${count === 1 ? '' : 's'}`)}
+    </button>
+  );
+}
+
 function AddRow({
   placeholder,
   onAdd,
@@ -165,11 +186,13 @@ function AddRow({
 
 function CategoriesSection({ categories }: { categories: Category[] }) {
   const { t: tr } = useLanguage();
+  const [showOff, setShowOff] = useState(false);
+  const offCount = categories.filter((c) => !c.active).length;
   return (
     <section className="card card-pad">
       <h2 className="panel-title mb-1">{tr('वर्गहरू', 'Categories')}</h2>
       <div className="divide-y divide-line-100">
-        {categories.map((c) => (
+        {categories.filter((c) => showOff || c.active).map((c) => (
           <ToggleRow
             key={c.id}
             name={c.name}
@@ -178,6 +201,7 @@ function CategoriesSection({ categories }: { categories: Category[] }) {
           />
         ))}
       </div>
+      <SwitchedOffToggle count={offCount} shown={showOff} onToggle={() => setShowOff((v) => !v)} />
       <AddRow placeholder={tr('नयाँ वर्गको नाम', 'New category name')} onAdd={(name) => addCategory(name)} />
     </section>
   );
@@ -196,12 +220,14 @@ function ExpenseHeadsSection({
     activeCategories[0]?.id ?? null,
   );
   const categoryName = (id: string) => categories.find((c) => c.id === id)?.name ?? tr('अज्ञात', 'Unknown');
+  const [showOff, setShowOff] = useState(false);
+  const offCount = heads.filter((h) => !h.active).length;
 
   return (
     <section className="card card-pad">
       <h2 className="panel-title mb-1">{tr('खर्च शीर्षकहरू', 'Expense Heads')}</h2>
       <div className="divide-y divide-line-100">
-        {heads.map((h) => (
+        {heads.filter((h) => showOff || h.active).map((h) => (
           <ToggleRow
             key={h.id}
             name={`${h.name} (${categoryName(h.categoryId)})`}
@@ -210,6 +236,7 @@ function ExpenseHeadsSection({
           />
         ))}
       </div>
+      <SwitchedOffToggle count={offCount} shown={showOff} onToggle={() => setShowOff((v) => !v)} />
 
       <AddRow
         placeholder={tr('नयाँ खर्च शीर्षकको नाम', 'New expense head name')}
@@ -237,11 +264,13 @@ function ExpenseHeadsSection({
 
 function CashInTypesSection({ types }: { types: CashInType[] }) {
   const { t: tr } = useLanguage();
+  const [showOff, setShowOff] = useState(false);
+  const offCount = types.filter((t) => !t.active).length;
   return (
     <section className="card card-pad">
       <h2 className="panel-title mb-1">{tr('नगद आम्दानी प्रकार', 'Cash-In Types')}</h2>
       <div className="divide-y divide-line-100">
-        {types.map((t) => (
+        {types.filter((t) => showOff || t.active).map((t) => (
           <ToggleRow
             key={t.id}
             name={t.name}
@@ -250,6 +279,7 @@ function CashInTypesSection({ types }: { types: CashInType[] }) {
           />
         ))}
       </div>
+      <SwitchedOffToggle count={offCount} shown={showOff} onToggle={() => setShowOff((v) => !v)} />
       <AddRow placeholder={tr('नयाँ नगद आम्दानी प्रकारको नाम', 'New cash-in type name')} onAdd={(name) => addCashInType(name)} />
     </section>
   );
